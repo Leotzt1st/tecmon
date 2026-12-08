@@ -1,0 +1,6 @@
+{
+  "name": "@tecmon/validation",
+  "private": true,
+  "type": "module",
+  "exports": "./src/diagnostic.ts"
+}

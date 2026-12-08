@@ -1,0 +1,9 @@
+packages:
+  - apps/*
+  - packages/*
+
+allowBuilds:
+  msgpackr-extract: false
+
+minimumReleaseAgeStrict: true
+strictPeerDependencies: true

@@ -68,6 +68,9 @@ importers:
       '@tecmon/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
+      '@tecmon/world-engine':
+        specifier: workspace:*
+        version: link:../../packages/world-engine
       phaser:
         specifier: 4.2.1
         version: 4.2.1(patch_hash=4a359047291796f32dc1aefda99622b1dfd3deeba5fb0ebefba035ab993358a8)
@@ -91,6 +94,8 @@ importers:
   packages/protocol: {}
 
   packages/validation: {}
+
+  packages/world-engine: {}
 
 packages:
 

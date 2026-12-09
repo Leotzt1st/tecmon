@@ -2,5 +2,8 @@ pnpm-lock.yaml
 .local/
 docs/d00/
 docs/d01/
+docs/d02/
+docs/adr/d02/
+game-data/maps/*.json
 docs/adr/d01/
 docs/official/

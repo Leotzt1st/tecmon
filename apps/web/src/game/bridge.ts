@@ -10,4 +10,13 @@ export type GameOptions = {
   reducedMotion: boolean;
   signal: AbortSignal;
   update: (state: EngineState) => void;
+  world?: {
+    appearance: Appearance;
+    session: WorldSession;
+    observe: (state: WorldHud) => void;
+    controls: (controls: WorldControls) => void;
+    menu: () => void;
+  };
 };
+import type { Appearance } from "./world/appearance.js";
+import type { WorldControls, WorldHud, WorldSession } from "./world/session.js";

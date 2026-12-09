@@ -19,7 +19,8 @@
     "dev": "pnpm build:server && node scripts/dev.mjs",
     "dev:web": "pnpm --filter @tecmon/web dev",
     "dev:server": "pnpm build:server && node apps/server/dist/main.js",
-    "build:server": "tsc -p apps/server/tsconfig.build.json"
+    "build:server": "tsc -p apps/server/tsconfig.build.json",
+    "validate:world": "node scripts/validate-world.mjs"
   },
   "devDependencies": {
     "@colyseus/sdk": "0.18.10",

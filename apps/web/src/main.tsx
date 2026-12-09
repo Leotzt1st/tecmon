@@ -1,4 +1,12 @@
-import { StrictMode, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  lazy,
+  StrictMode,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { projectVersion } from "@tecmon/protocol";
 import { checkStatus, type Connection } from "./status.js";
@@ -8,6 +16,10 @@ import type {
   RendererPreference,
 } from "./game/bridge.js";
 import "./style.css";
+import type { JourneyMemory } from "./journey.js";
+
+const Journey = lazy(() => import("./journey.js"));
+const legacy = document.documentElement.dataset.stage === "d01";
 
 const labels: Record<Connection, string> = {
   unchecked: "Servidor ainda não consultado",
@@ -156,7 +168,8 @@ function Graphics({
 }
 
 function App() {
-  const [screen, setScreen] = useState<"home" | "graphics">("home");
+  const [screen, setScreen] = useState<"home" | "graphics" | "journey">("home");
+  const journeyMemory = useRef<JourneyMemory | undefined>(undefined);
   const [dialog, setDialog] = useState<"settings" | "about">();
   const [preference, setPreference] = useState<RendererPreference>("auto");
   const [reduced, setReduced] = useState(
@@ -194,6 +207,11 @@ function App() {
     requestAnimationFrame(() => dialogTrigger.current?.focus());
   }
 
+  function home() {
+    restoreFocus.current = true;
+    setScreen("home");
+  }
+
   return (
     <div className="shell" data-reduced={reduced}>
       <header className="top">
@@ -201,7 +219,8 @@ function App() {
           <span aria-hidden="true" className="sigil" /> Tecmon
         </div>
         <span className="version">
-          Pré-alpha D01 <span>{projectVersion}</span>
+          Pré-alpha {legacy ? "D01" : "D02"}{" "}
+          <span>{legacy ? projectVersion : "0.2.0-d02"}</span>
         </span>
       </header>
       <main>
@@ -214,7 +233,7 @@ function App() {
                 <button
                   className="button primary"
                   ref={start}
-                  onClick={() => setScreen("graphics")}
+                  onClick={() => setScreen(legacy ? "graphics" : "journey")}
                 >
                   {" "}
                   <span aria-hidden="true">▶</span> Iniciar
@@ -237,19 +256,33 @@ function App() {
                 >
                   Créditos
                 </button>
+                {!legacy && (
+                  <button
+                    className="button secondary"
+                    onClick={() => setScreen("graphics")}
+                  >
+                    Diagnóstico gráfico
+                  </button>
+                )}
               </div>
             </div>
           </section>
-        ) : (
+        ) : screen === "graphics" ? (
           <Graphics
             preference={preference}
             reduced={reduced}
             reportRenderer={setRenderer}
-            back={() => {
-              restoreFocus.current = true;
-              setScreen("home");
-            }}
+            back={home}
           />
+        ) : (
+          <Suspense fallback={<p role="status">Carregando personalização…</p>}>
+            <Journey
+              memory={journeyMemory}
+              preference={preference}
+              reduced={reduced}
+              back={home}
+            />
+          </Suspense>
         )}
         <section className="connection panel" aria-label="Conexão local">
           <div className="connection-message">
@@ -301,7 +334,7 @@ function App() {
       {dialog === "about" && (
         <Dialog title="Créditos" close={closeDialog}>
           <p>
-            <strong>Tecmon</strong> · Pré-alpha D01
+            <strong>Tecmon</strong> · Pré-alpha {legacy ? "D01" : "D02"}
           </p>
           <p>Direitos reservados. Arte original desta versão.</p>
           <p>

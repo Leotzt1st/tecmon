@@ -2,7 +2,13 @@ name: Engenharia Tecmon
 
 on:
   push:
-    branches: [main, chore/d00-bootstrap, feat/d01-functional-foundation]
+    branches:
+      [
+        main,
+        chore/d00-bootstrap,
+        feat/d01-functional-foundation,
+        feat/d02-world-movement,
+      ]
   pull_request:
 
 permissions:
@@ -26,6 +32,7 @@ jobs:
       - run: pnpm lint
       - run: pnpm format:check
       - run: pnpm typecheck
+      - run: pnpm validate:world
       - run: pnpm test
       - run: pnpm test:smoke
       - run: pnpm build

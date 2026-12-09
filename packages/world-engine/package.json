@@ -1,0 +1,9 @@
+{
+  "name": "@tecmon/world-engine",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./map": "./src/map.ts",
+    "./motion": "./src/motion.ts"
+  }
+}

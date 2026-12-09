@@ -1,0 +1,187 @@
+.trainer {
+  margin: 0 auto;
+  padding: clamp(18px, 4vw, 44px);
+  max-width: 900px;
+}
+.trainer-header {
+  margin-bottom: 26px;
+}
+.trainer-header p {
+  color: var(--gold);
+  font-size: 0.85rem;
+}
+.trainer-header h2 {
+  font-size: clamp(1.7rem, 4vw, 2.8rem);
+  line-height: 1.1;
+}
+.trainer-layout {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) minmax(0, 2fr);
+  gap: 24px;
+}
+.trainer-preview {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 10px;
+  background: #192f3c;
+  border: 1px solid var(--line);
+  padding: 20px 14px;
+}
+.trainer-preview canvas {
+  width: 128px;
+  height: 128px;
+  image-rendering: pixelated;
+  background: radial-gradient(ellipse at center, #44655b, #192f3c 68%);
+}
+.trainer-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: center;
+  gap: 14px;
+}
+.trainer select {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 5px;
+  background: var(--night);
+  color: var(--cream);
+  border: 1px solid var(--line);
+  padding-inline: 8px;
+}
+.trainer-actions {
+  margin-top: 22px;
+}
+.world-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.world-clock {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--gold);
+  font-variant-numeric: tabular-nums;
+}
+.world-clock span,
+.keyboard-help {
+  color: var(--quiet);
+}
+.world-display {
+  position: relative;
+}
+@media (max-height: 950px) {
+  .world-display .canvas-host {
+    width: min(100%, 480px);
+  }
+}
+.world-loading {
+  position: absolute;
+  left: 16px;
+  bottom: 12px;
+  padding: 5px 10px;
+  background: #101d2be8;
+  border: 1px solid var(--line);
+}
+.world-hud {
+  margin-top: 12px;
+  display: grid;
+  gap: 5px;
+}
+.running-state {
+  color: var(--gold);
+}
+.world-notice:not(:empty) {
+  margin-top: 4px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--gold);
+  background: #0b1526;
+}
+.world-dismiss {
+  justify-self: start;
+}
+.exploration dialog .actions {
+  margin-top: 14px;
+}
+.touch-controls {
+  display: none;
+  margin-top: 8px;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  touch-action: none;
+}
+.dpad {
+  display: grid;
+  grid-template-columns: repeat(3, 48px);
+  grid-template-rows: repeat(2, 44px);
+  gap: 3px;
+  touch-action: none;
+}
+.dpad button {
+  padding: 0;
+  touch-action: none;
+  font-size: 1.15rem;
+}
+.dpad-north {
+  grid-column: 2;
+  grid-row: 1;
+}
+.dpad-west {
+  grid-column: 1;
+  grid-row: 2;
+}
+.dpad-south {
+  grid-column: 2;
+  grid-row: 2;
+}
+.dpad-east {
+  grid-column: 3;
+  grid-row: 2;
+}
+.touch-actions {
+  display: grid;
+  gap: 4px;
+}
+.touch-actions [aria-disabled="true"] {
+  color: var(--quiet);
+  opacity: 0.75;
+}
+@media (pointer: coarse), (max-width: 740px) {
+  .touch-controls {
+    display: flex;
+  }
+  .keyboard-help {
+    display: none;
+  }
+}
+@media (max-width: 550px) {
+  .trainer-layout {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  .trainer-preview {
+    grid-template-columns: auto minmax(100px, 1fr);
+    padding: 8px 12px;
+  }
+  .trainer-preview canvas {
+    grid-row: span 2;
+    width: 96px;
+    height: 96px;
+  }
+  .trainer-preview label {
+    align-self: end;
+  }
+  .trainer-preview select {
+    align-self: start;
+  }
+  .trainer-actions .primary {
+    grid-column: span 2;
+  }
+  .world-hud {
+    font-size: 0.86rem;
+  }
+}

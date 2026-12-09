@@ -21,7 +21,7 @@ test.beforeAll(async () => {
     },
   });
   await server.listen();
-  url = `http://127.0.0.1:${(server.httpServer?.address() as AddressInfo).port}`;
+  url = `http://127.0.0.1:${(server.httpServer?.address() as AddressInfo).port}/d01.html`;
   if (evidence) await mkdir(evidence, { recursive: true });
 });
 test.afterAll(async () => {

@@ -51,6 +51,7 @@ const labels: Record<string, string> = {
   ...worldErrors,
   AUTH: "Credenciais inválidas ou sessão encerrada.",
   INVALID: "Confira os dados preenchidos.",
+  PAYLOAD_TOO_LARGE: "A solicitação excede o tamanho permitido.",
   RATE: "Aguarde antes de tentar novamente.",
   TAKEN: "Esse nome de usuário está indisponível.",
   SESSIONS_FULL: "Limite de sessões da conta atingido.",

@@ -26,6 +26,7 @@ const loginWindow = 5 * 60000;
 
 const errorStatus: Record<string, number> = {
   INVALID: 400,
+  PAYLOAD_TOO_LARGE: 413,
   ORIGIN: 403,
   AUTH: 401,
   NOT_FOUND: 404,
@@ -146,6 +147,11 @@ export function registerAccounts(
       method,
       url,
       bodyLimit: 2048,
+      errorHandler(error, request, reply) {
+        if (error.code === "FST_ERR_CTP_BODY_TOO_LARGE")
+          return failure(reply, "PAYLOAD_TOO_LARGE");
+        return app.errorHandler(error, request, reply);
+      },
       handler: async (request, reply) => {
         const origin = request.headers.origin;
         if (

@@ -159,6 +159,13 @@ try {
     backupReadOnly: true,
   };
   server = await runtimeFor(config);
+  const oversized = await post(server, "auth/login", undefined, {
+    username: name,
+    password,
+    padding: "x".repeat(2100),
+  });
+  assert.equal(oversized.status, 413);
+  assert.equal(oversized.body.code, "PAYLOAD_TOO_LARGE");
   for (const rejected of [
     { username: "", password },
     { username: "Usuário inválido", password },

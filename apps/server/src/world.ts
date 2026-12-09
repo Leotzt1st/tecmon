@@ -15,6 +15,15 @@ import {
   type PortalDefinition,
 } from "@tecmon/world-engine/map";
 import { advanceMovement } from "@tecmon/world-engine/motion";
+import { parseAppearance } from "@tecmon/world-engine/appearance";
+import {
+  StoreFailure,
+  type AuthSession,
+  type CharacterStore,
+  type Control,
+  type SavedPosition,
+} from "./database.js";
+import { CharacterPersistence } from "./persistence.js";
 import {
   aoiEnter,
   aoiLeave,
@@ -39,13 +48,18 @@ type Seat = Awaited<ReturnType<typeof matchMaker.reserveSeatFor>>;
 type Session = {
   player: LocalPlayer;
   map: MapId;
-  key: string;
+  key?: string;
   socket?: Client;
   pending?: string;
   arrived?: string;
   chatTimes: number[];
   cooldown: number;
   abuse: number;
+  durable?: CharacterPersistence;
+  transition?: Promise<void>;
+  ending?: Promise<boolean>;
+  closing?: boolean;
+  cancelReconnect?: () => void;
 };
 type Ticket = {
   session: Session;
@@ -53,6 +67,7 @@ type Ticket = {
   spawn: SpawnPoint;
   expires: number;
   source?: Client;
+  busy?: boolean;
 };
 type Link = {
   session: Session;
@@ -71,6 +86,7 @@ type Link = {
 export function createWorld(
   permitFixture?: (name: string) => boolean,
   clockFixture?: (elapsedSeconds: number) => number,
+  store?: CharacterStore,
 ) {
   const definitions = mapIds.map((id) =>
     validateMap(
@@ -88,6 +104,11 @@ export function createWorld(
   const listings = new Map<MapId, Listing>();
   const sessions = new Map<string, Session>();
   const tickets = new Map<string, Ticket>();
+  const durable = new Set<Session>();
+  const pendingReleases = new Map<string, Control>();
+  let closing = false;
+  let maintenance: ReturnType<typeof setInterval> | undefined;
+  let releasing = false;
   const bootstrap = randomBytes(24).toString("base64url");
   const epoch = performance.now();
   const tickDurations = new Float64Array(1024);
@@ -151,6 +172,219 @@ export function createWorld(
   const error = (client: Client, code: WorldFailure) =>
     envelope(client, { v: 1, type: "error", code });
 
+  function initialSpawn() {
+    const map = maps.get(startingMap)!;
+    return {
+      version: map.version,
+      position: map.spawns.find((s) => s.id === "start")!,
+    };
+  }
+  function position(
+    session: Session,
+    map = session.map,
+    spawn?: SpawnPoint,
+  ): SavedPosition {
+    return {
+      map,
+      version: maps.get(map)!.version,
+      x: spawn?.x ?? session.player.x,
+      y: spawn?.y ?? session.player.y,
+      direction: spawn?.facing ?? session.player.facing,
+      canRun: session.player.canRun,
+    };
+  }
+  function placed(session: Session, map: MapId, spawn: SpawnPoint) {
+    Object.assign(session.player, {
+      x: spawn.x,
+      y: spawn.y,
+      facing: spawn.facing,
+      gait: "idle",
+      ack: 0,
+    });
+    session.map = map;
+    session.arrived = maps
+      .get(map)!
+      .portals.find((portal) => onPortal(session.player, portal))?.id;
+  }
+  function sendSave(session: Session) {
+    if (session.socket && session.durable)
+      envelope(session.socket, {
+        v: 1,
+        type: "save",
+        ...session.durable.status(),
+      });
+  }
+  function openSocket(socket: Client) {
+    return (socket.ref as { readyState?: number }).readyState === 1;
+  }
+  async function release(control: Control) {
+    try {
+      await store!.release(control);
+    } catch {
+      pendingReleases.set(control.controlId, control);
+    }
+  }
+  function end(
+    session: Session,
+    checkpoint: boolean,
+    reason?: "AUTH" | "UNAVAILABLE",
+  ): Promise<boolean> {
+    if (session.ending) return session.ending;
+    session.closing = true;
+    return (session.ending = (async () => {
+      await session.transition?.catch(() => {});
+      if (session.pending) discard(session.pending);
+      sessions.delete(session.player.id);
+      session.cancelReconnect?.();
+      session.cancelReconnect = undefined;
+      const p = session.durable;
+      let saved = true;
+      if (p) {
+        if (checkpoint) {
+          if (p.unresolved) saved = false;
+          else {
+            try {
+              await p.checkpoint(position(session));
+            } catch {
+              saved = false;
+            }
+          }
+        }
+        durable.delete(session);
+        await release(p.control);
+      }
+      const socket = session.socket;
+      session.socket = undefined;
+      if (socket && reason) {
+        error(socket, reason);
+        socket.leave(4000, reason);
+      }
+      return saved;
+    })());
+  }
+
+  async function joinCharacter(
+    auth: AuthSession,
+    characterId: string,
+  ): Promise<{ seat: Seat } | { code: WorldFailure }> {
+    if (closing || !store?.ready()) return { code: "UNAVAILABLE" };
+    let session: Session | undefined;
+    let lease: Control | undefined;
+    try {
+      const { character, control } = await store.acquire(auth, characterId);
+      lease = control;
+      const appearance = parseAppearance(character.appearance);
+      if (!appearance) throw new StoreFailure("UNAVAILABLE");
+      const savedMap = isMapId(character.map)
+        ? maps.get(character.map)
+        : undefined;
+      const known =
+        !!savedMap &&
+        character.version === savedMap.version &&
+        Number.isFinite(character.x) &&
+        Number.isFinite(character.y) &&
+        fits(savedMap, character);
+      const map = known ? savedMap! : (savedMap ?? maps.get(startingMap)!);
+      const spawn = known
+        ? {
+            id: "saved",
+            x: character.x,
+            y: character.y,
+            facing: character.direction,
+          }
+        : map.spawns.find((p) => fits(map, p))!;
+      if (closing || !spawn) throw new StoreFailure("UNAVAILABLE");
+      if (count(map.id) >= roomCapacity) {
+        await release(control);
+        return { code: "FULL" };
+      }
+      session = {
+        map: map.id,
+        player: {
+          id: randomUUID(),
+          name: character.displayName,
+          appearance,
+          x: spawn.x,
+          y: spawn.y,
+          facing: spawn.facing,
+          canRun: character.canRun,
+          gait: "idle",
+          ack: 0,
+        },
+        chatTimes: [],
+        cooldown: 0,
+        abuse: 0,
+      };
+      const p = new CharacterPersistence(
+        store,
+        control,
+        character,
+        position(session),
+      );
+      session.durable = p;
+      const owned = session;
+      p.notify = () => sendSave(owned);
+      durable.add(session);
+      if (!known) {
+        // Keep capacity accounting in the reservation path after asynchronous repair.
+        await p.checkpoint(position(session), true, true);
+        if (count(map.id) >= roomCapacity) {
+          await end(session, false);
+          return { code: "FULL" };
+        }
+      }
+      if (closing || session.closing) throw new StoreFailure("AUTH");
+      return {
+        seat: await reserve({
+          session,
+          map: map.id,
+          spawn,
+          expires: performance.now() + ticketMs,
+        }),
+      };
+    } catch (cause) {
+      if (session) await end(session, false);
+      else if (lease) await release(lease);
+      if (
+        cause instanceof StoreFailure &&
+        (cause.code === "AUTH" || cause.code === "CHARACTER_BUSY")
+      )
+        return { code: cause.code };
+      if (cause instanceof StoreFailure && cause.code === "NOT_FOUND")
+        return { code: "NOT_FOUND" };
+      return { code: "UNAVAILABLE" };
+    }
+  }
+
+  function maintain() {
+    const now = performance.now();
+    for (const s of durable) {
+      if (!s.durable || s.closing) continue;
+      if (s.durable.control.expiresAtMs <= Date.now())
+        void end(s, true, "AUTH");
+      else if (s.socket && !s.pending && !s.transition)
+        s.durable.autosave(position(s), now);
+    }
+    if (!releasing && pendingReleases.size) {
+      releasing = true;
+      // A failed lease release stays fenced and is retried without blocking simulation.
+      void (async () => {
+        try {
+          for (const [id, control] of [...pendingReleases].slice(0, 4)) {
+            try {
+              await store!.release(control);
+              pendingReleases.delete(id);
+            } catch {
+              break;
+            }
+          }
+        } finally {
+          releasing = false;
+        }
+      })();
+    }
+  }
+
   function discard(id: string) {
     const entry = tickets.get(id);
     if (!entry) return;
@@ -160,10 +394,11 @@ export function createWorld(
 
   function sweep(now: number) {
     for (const [id, t] of tickets)
-      if (t.expires <= now) {
+      if (!t.busy && t.expires <= now) {
         discard(id);
         if (t.source && t.session.socket === t.source)
           error(t.source, "TRANSFER");
+        else if (!t.source && t.session.durable) void end(t.session, false);
       }
   }
 
@@ -188,6 +423,7 @@ export function createWorld(
   ): Promise<{ seat: Seat } | { code: WorldFailure }> {
     const guest = parseGuest(value);
     if (typeof guest === "string") return { code: guest };
+    if (closing) return { code: "UNAVAILABLE" };
     const key = guest.name.toLocaleLowerCase("pt-BR");
     const now = performance.now();
     sweep(now);
@@ -239,6 +475,7 @@ export function createWorld(
     portal: PortalDefinition,
     map: MapDefinition,
   ) {
+    if (closing || session.closing) return;
     const spawn = maps
       .get(portal.target)
       ?.spawns.find((s) => s.id === portal.spawn);
@@ -302,10 +539,11 @@ export function createWorld(
       });
     }
 
-    onJoin(client: Client, options: unknown) {
+    async onJoin(client: Client, options: unknown) {
       const id = (options as { ticket?: unknown })?.ticket;
       const t = typeof id === "string" ? tickets.get(id) : undefined;
       if (
+        closing ||
         !t ||
         typeof id !== "string" ||
         t.map !== this.map.id ||
@@ -313,17 +551,47 @@ export function createWorld(
         (t.source && t.source !== t.session.socket)
       )
         throw new ServerError(403, "INVALID_SEAT");
-      discard(id);
       const s = t.session;
-      Object.assign(s.player, {
-        x: t.spawn.x,
-        y: t.spawn.y,
-        facing: t.spawn.facing,
-        gait: "idle",
-        ack: 0,
-      });
-      s.map = t.map;
-      s.arrived = undefined;
+      if (s.durable) {
+        t.busy = true;
+        if (t.source) {
+          s.transition = s.durable.checkpoint(
+            position(s, t.map, t.spawn),
+            true,
+            true,
+          );
+          try {
+            await s.transition;
+            // The committed position wins even if the transport dies before acknowledgment.
+            placed(s, t.map, t.spawn);
+          } catch (cause) {
+            discard(id);
+            const auth = cause instanceof StoreFailure && cause.code === "AUTH";
+            if (auth || s.durable.unresolved || !s.socket)
+              void end(s, false, auth ? "AUTH" : "UNAVAILABLE");
+            else error(s.socket, "UNAVAILABLE");
+            throw new ServerError(503, "TRANSFER");
+          } finally {
+            s.transition = undefined;
+          }
+        } else {
+          const valid = await store!
+            .stillAuthorized(s.durable.control.authId)
+            .catch(() => false);
+          if (!valid) {
+            discard(id);
+            await end(s, false);
+            throw new ServerError(403, "INVALID_SEAT");
+          }
+        }
+        if (closing || s.closing || !openSocket(client)) {
+          discard(id);
+          void end(s, false);
+          throw new ServerError(403, "INVALID_SEAT");
+        }
+      }
+      discard(id);
+      placed(s, t.map, t.spawn);
       s.socket = client;
       sessions.set(s.player.id, s);
       this.links.set(client.sessionId, {
@@ -341,6 +609,7 @@ export function createWorld(
         stats.transfers++;
         t.source.leave();
       }
+      if (s.durable) s.durable.observe(position(s));
     }
 
     onDrop(client: Client) {
@@ -350,20 +619,39 @@ export function createWorld(
       link.session.socket = undefined;
       link.session.player.gait = "idle";
       link.latest = undefined;
+      if (link.session.closing || link.session.transition) return;
       if (link.session.pending) discard(link.session.pending);
-      void this.allowReconnection(client, reconnectSeconds).catch(() => {});
+      const reservation = this.allowReconnection(client, reconnectSeconds);
+      if (link.session.durable)
+        link.session.cancelReconnect = () => reservation.reject(false);
+      void reservation.catch(() => {});
     }
 
-    onReconnect(client: Client) {
+    async onReconnect(client: Client) {
       const link = this.links.get(client.sessionId);
       if (!link) return;
+      const s = link.session;
+      if (s.durable) {
+        s.cancelReconnect = undefined;
+        const valid =
+          s.durable.control.expiresAtMs > Date.now() &&
+          (await store!
+            .stillAuthorized(s.durable.control.authId)
+            .catch(() => false));
+        if (!valid || s.closing) {
+          error(client, "AUTH");
+          client.leave(4000, "AUTH");
+          void end(s, true);
+          return;
+        }
+      }
       link.session.socket = client;
       link.full = true;
       link.accepted = link.session.player.ack;
       stats.resumed++;
     }
 
-    onLeave(client: Client) {
+    async onLeave(client: Client) {
       const link = this.links.get(client.sessionId);
       this.links.delete(client.sessionId);
       if (
@@ -372,6 +660,10 @@ export function createWorld(
         (link.session.socket && link.session.socket !== client)
       )
         return;
+      if (link.session.durable) {
+        await end(link.session, true);
+        return;
+      }
       if (link.session.pending) discard(link.session.pending);
       sessions.delete(link.session.player.id);
     }
@@ -437,6 +729,11 @@ export function createWorld(
       )
         return;
       const s = link.session;
+      if (s.closing) return;
+      if (s.durable && s.durable.control.expiresAtMs <= Date.now()) {
+        void end(s, true, "AUTH");
+        return;
+      }
       const now = performance.now();
       if (now - link.rateAt >= 1000) {
         link.rateAt = now;
@@ -448,6 +745,7 @@ export function createWorld(
       stats.commands++;
       switch (command.type) {
         case "move":
+          if (s.durable?.unresolved) return this.reject(client, "UNAVAILABLE");
           if (
             s.pending ||
             command.map !== this.map.id ||
@@ -507,7 +805,10 @@ export function createWorld(
       stats.ticks++;
       this.revision++;
       const active = [...this.links.values()].filter(
-        (link) => link.session.map === this.map.id && link.session.socket,
+        (link) =>
+          link.session.map === this.map.id &&
+          link.session.socket &&
+          !link.session.closing,
       );
       for (const link of active) {
         const s = link.session;
@@ -529,6 +830,7 @@ export function createWorld(
           this.map,
           { canRun: p.canRun },
         );
+        if (s.durable && command?.direction) s.durable.observe(position(s));
         const portal = this.map.portals.find((it) => onPortal(p, it));
         if (portal && s.arrived !== portal.id) {
           s.arrived = portal.id;
@@ -613,6 +915,7 @@ export function createWorld(
         stats.unfiltered += active.length - 1;
         stats.bytesJson += Buffer.byteLength(JSON.stringify(packet));
         envelope(socket, packet);
+        if (link.full) sendSave(link.session);
         link.full = false;
       }
       if (active.length && interval > 0) {
@@ -626,12 +929,31 @@ export function createWorld(
     WorldRoom,
     roomName,
     join,
+    joinCharacter,
+    initialSpawn,
+    async revokeAuthentication(ids: string[]) {
+      const checks = await Promise.all(
+        [...durable]
+          .filter((s) => ids.includes(s.durable!.control.authId))
+          .map((s) => end(s, !!s.socket || sessions.has(s.player.id), "AUTH")),
+      );
+      return checks.every(Boolean);
+    },
     async start() {
       for (const map of mapIds)
         listings.set(
           map,
           await matchMaker.createRoom(roomName, { map, bootstrap }),
         );
+      if (store) maintenance = setInterval(maintain, 250);
+    },
+    async shutdown() {
+      closing = true;
+      clearInterval(maintenance);
+      const results = await Promise.all(
+        [...durable].map((s) => end(s, sessions.has(s.player.id))),
+      );
+      return results.filter((saved) => !saved).length;
     },
     rooms: listings,
     diagnostics: () => ({
@@ -662,6 +984,8 @@ export function createWorld(
       ),
       rooms: listings.size,
       sessions: sessions.size,
+      persistent: durable.size,
+      releasesPending: pendingReleases.size,
       reserved: tickets.size,
       offline: [...sessions.values()].filter((s) => !s.socket).length,
     }),

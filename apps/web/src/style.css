@@ -340,3 +340,31 @@ progress {
     transition: none !important;
   }
 }
+.account-panel {
+  display: grid;
+  gap: 1rem;
+}
+
+.account-form {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 30rem;
+}
+
+.account-slots {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 0.75rem;
+}
+
+.account-slot {
+  border: 1px solid #435865;
+  background: #122333;
+  padding: 1rem;
+}
+
+.account-sprite {
+  width: 64px;
+  height: 64px;
+  image-rendering: pixelated;
+}

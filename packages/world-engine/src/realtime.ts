@@ -68,12 +68,17 @@ export type WorldFailure =
   | "RATE"
   | "COOLDOWN"
   | "TRANSFER"
+  | "AUTH"
+  | "CHARACTER_BUSY"
+  | "NOT_FOUND"
   | "UNAVAILABLE";
+export type SaveStatus = "pending" | "saving" | "saved" | "failed";
 export type WorldEvent =
   | WorldState
   | ChatEvent
   | { v: 1; type: "error"; code: WorldFailure }
   | { v: 1; type: "pong"; id: number }
+  | { v: 1; type: "save"; phase: SaveStatus; savedAt: number }
   | { v: 1; type: "transfer"; map: MapId; seat: unknown };
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value)

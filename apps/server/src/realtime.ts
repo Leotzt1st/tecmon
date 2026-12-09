@@ -7,6 +7,7 @@ import {
   technicalRoom,
 } from "@tecmon/protocol";
 import { createWorld } from "./world.js";
+import type { CharacterStore } from "./database.js";
 
 class TechnicalRoom extends Room {
   maxClients = 1;
@@ -29,8 +30,9 @@ class TechnicalRoom extends Room {
 export function createRealtime(
   permitFixture?: (name: string) => boolean,
   clockFixture?: (elapsedSeconds: number) => number,
+  accounts?: CharacterStore,
 ) {
-  const world = createWorld(permitFixture, clockFixture);
+  const world = createWorld(permitFixture, clockFixture, accounts);
   const origins = new Set<string>();
   function allowWebOrigin(address: string) {
     const url = new URL(address);

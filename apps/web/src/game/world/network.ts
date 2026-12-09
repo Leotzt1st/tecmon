@@ -18,6 +18,7 @@ import {
   type ChatEvent,
   type Guest,
   type PublicPlayer,
+  type SaveStatus,
   type WorldCommand,
   type WorldEvent,
   type WorldInput,
@@ -37,6 +38,9 @@ export const worldErrors: Readonly<Record<string, string>> = {
   COOLDOWN: "Aguarde antes de enviar outra mensagem.",
   TRANSFER: "Não foi possível concluir a travessia.",
   UNAVAILABLE: "Servidor indisponível.",
+  AUTH: "Sessão da conta encerrada. Entre novamente.",
+  CHARACTER_BUSY: "Este treinador já está em exploração.",
+  NOT_FOUND: "Treinador indisponível nesta conta.",
 };
 type Status =
   | "Conectando"
@@ -52,6 +56,8 @@ export type ConnectionView = {
   rtt: number | null;
   messages: ChatEvent[];
   notice: string;
+  save?: { phase: SaveStatus; savedAt: number };
+  authEnded?: boolean;
 };
 
 export class WorldConnection {
@@ -102,10 +108,21 @@ export class WorldConnection {
   }
 
   async connect(guest: Guest) {
-    const response = await fetch("/api/v1/world/guest", {
+    return this.admit("/api/v1/world/guest", { v: worldProtocol, ...guest });
+  }
+
+  async connectCharacter(id: string) {
+    return this.admit(
+      "/api/v1/characters/" + encodeURIComponent(id) + "/world-ticket",
+      {},
+    );
+  }
+
+  private async admit(route: string, body: object) {
+    const response = await fetch(route, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ v: worldProtocol, ...guest }),
+      headers: { "content-type": "application/json", "x-tecmon-request": "1" },
+      body: JSON.stringify(body),
       signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(8000)]),
     });
     const data = (await response.json()) as { seat?: Seat; code?: string };
@@ -292,7 +309,21 @@ export class WorldConnection {
           });
         return;
       case "error":
+        if (event.code === "AUTH") {
+          this.expire();
+          this.set({ authEnded: true, notice: worldErrors.AUTH });
+          void room.leave().catch(() => {});
+          return;
+        }
         this.set({ notice: worldErrors[event.code] ?? worldErrors.INVALID });
+        return;
+      case "save":
+        if (
+          Number.isFinite(event.savedAt) &&
+          (event.phase !== this.view.save?.phase ||
+            event.savedAt !== this.view.save.savedAt)
+        )
+          this.set({ save: { phase: event.phase, savedAt: event.savedAt } });
         return;
       case "pong":
         if (this.ping?.id === event.id)
@@ -415,6 +446,10 @@ export class WorldConnection {
   }
 
   close() {
+    void this.leave().catch(() => {});
+  }
+
+  async leave() {
     this.closed = true;
     this.abort.abort();
     this.clearDeadline();
@@ -422,6 +457,6 @@ export class WorldConnection {
     this.room = undefined;
     this.tracks.clear();
     this.clearPrediction();
-    if (active) void active.leave();
+    if (active) await active.leave();
   }
 }

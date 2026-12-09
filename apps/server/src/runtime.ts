@@ -2,17 +2,22 @@ import type { AddressInfo } from "node:net";
 import { createApp } from "./app.js";
 import { loopback, serverConfig } from "./config.js";
 import { createRealtime } from "./realtime.js";
+import { CharacterStore, databaseConfig } from "./database.js";
+import { registerAccounts } from "./accounts.js";
 
 export async function startServer(
   config = serverConfig(),
   logger = false,
   permitFixture?: (name: string) => boolean,
   clockFixture?: (elapsedSeconds: number) => number,
+  database = databaseConfig(),
 ) {
   let ready = false;
   let cleanup: Promise<void> | undefined;
-  const realtime = createRealtime(permitFixture, clockFixture);
+  const store = database ? new CharacterStore(database) : undefined;
+  const realtime = createRealtime(permitFixture, clockFixture, store);
   const app = createApp(() => ready, logger);
+  registerAccounts(app, store, realtime.origins, realtime.world);
   app.post("/api/v1/world/guest", async (request, reply) => {
     if (request.headers.origin && !realtime.origins.has(request.headers.origin))
       return reply.code(403).send({ code: "UNAVAILABLE" });
@@ -34,7 +39,14 @@ export async function startServer(
       try {
         await app.close();
       } finally {
-        await realtime.server.gracefullyShutdown(false);
+        try {
+          const notSaved = await realtime.world.shutdown();
+          if (notSaved)
+            app.log.warn({ notSaved }, "Checkpoints finais incompletos");
+          await realtime.server.gracefullyShutdown(false);
+        } finally {
+          await store?.close();
+        }
       }
     })());
   }
@@ -44,6 +56,14 @@ export async function startServer(
     const address = realtime.transport.server?.address() as AddressInfo | null;
     if (!address) throw new Error("Transporte técnico indisponível.");
     await realtime.world.start();
+    if (store)
+      await store
+        .start()
+        .catch(() =>
+          app.log.warn(
+            "Persistência D04 indisponível. Convidados continuam ativos.",
+          ),
+        );
     ready = true;
     return {
       app,

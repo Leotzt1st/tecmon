@@ -25,6 +25,7 @@ import {
 } from "./game/graphics-profile.js";
 
 const Journey = lazy(() => import("./journey.js"));
+const AccountJourney = lazy(() => import("./account-journey.js"));
 const legacy = document.documentElement.dataset.stage === "d01";
 const localDiagnostic =
   new URLSearchParams(location.search).get("diagnostico") === "d02";
@@ -176,7 +177,9 @@ function Graphics({
 }
 
 function App() {
-  const [screen, setScreen] = useState<"home" | "graphics" | "journey">("home");
+  const [screen, setScreen] = useState<
+    "home" | "graphics" | "journey" | "account"
+  >("home");
   const [localJourney, setLocalJourney] = useState(localDiagnostic);
   const journeyMemory = useRef<JourneyMemory | undefined>(undefined);
   const [dialog, setDialog] = useState<"settings" | "about">();
@@ -234,9 +237,9 @@ function App() {
           <span aria-hidden="true" className="sigil" /> Tecmon
         </div>
         <span className="version">
-          Pré-alpha {legacy ? "D01" : localJourney ? "D02" : "D03"}{" "}
+          Pré-alpha {legacy ? "D01" : localJourney ? "D02" : "D04"}{" "}
           <span>
-            {legacy ? projectVersion : localJourney ? "0.2.0-d02" : "0.3.0-d03"}
+            {legacy ? projectVersion : localJourney ? "0.2.0-d02" : "0.4.0-d04"}
           </span>
         </span>
       </header>
@@ -258,6 +261,18 @@ function App() {
                   {" "}
                   <span aria-hidden="true">▶</span> Iniciar
                 </button>
+                {!legacy && !localDiagnostic && (
+                  <button
+                    type="button"
+                    className="button secondary"
+                    onClick={() => {
+                      setLocalJourney(false);
+                      setScreen("account");
+                    }}
+                  >
+                    Minha conta
+                  </button>
+                )}
                 <button
                   className="button secondary"
                   onClick={(event) => {
@@ -305,6 +320,16 @@ function App() {
             reportRenderer={setRenderer}
             back={home}
           />
+        ) : screen === "account" ? (
+          <Suspense fallback={<p role="status">Carregando conta…</p>}>
+            <AccountJourney
+              back={home}
+              preference={preference}
+              reduced={reduced}
+              profile={profile}
+              changeProfile={changeProfile}
+            />
+          </Suspense>
         ) : (
           <Suspense fallback={<p role="status">Carregando personalização…</p>}>
             <Journey

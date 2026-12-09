@@ -1,5 +1,13 @@
 # TECMON
 
+## Contas permanentes D04
+
+No Windows, use `pnpm.cmd dev:d04` com os binários PostgreSQL em `.local/pgsql/bin`. O comando usa um cluster de desenvolvimento exclusivo do projeto. Abra a URL de loopback exibida e selecione **Minha conta**. Cada conta tem três vagas. A opção **Iniciar** mantém o fluxo de convidado.
+
+O servidor salva periodicamente as alterações e confirma checkpoints ao trocar de mapa ou sair. Use `node scripts/d04-backup.mjs backup dev` para gerar uma cópia sob demanda. O processo D04 agenda cópias enquanto está ativo. `node scripts/d04-backup.mjs restore dev <arquivo.enc>` restaura em um cluster separado. Preserve a chave de backup sob custódia privada e separada da cópia criptografada. A pasta `.local/d04/private` contém material sensível.
+
+Para validar contas e a restauração com dados sintéticos, execute `pnpm build:server` e `node scripts/d04-check.mjs`. Para a interface, use `pnpm exec playwright test --config playwright.d04.config.ts`. Ambos os testes criam clusters isolados.
+
 ## Multiplayer local D03
 
 Use `pnpm.cmd dev`, abra o endereço Vite em `127.0.0.1` e selecione **Iniciar**. Escolha um nome temporário e personalize o treinador. Abra outras janelas no mesmo computador com nomes diferentes para jogar juntos. Há até 25 vagas por mapa. Chat e sessão são temporários. A opção **Exploração local de diagnóstico** mantém o recorte D02.

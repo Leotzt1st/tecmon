@@ -22,6 +22,22 @@ export function NetworkPanel({
         {view.rtt !== null && " · RTT " + view.rtt + " ms"}
       </p>
       {view.notice && <p role="alert">{view.notice}</p>}
+      {view.save && (
+        <p role="status" aria-label="Salvamento">
+          {view.save.phase === "pending"
+            ? "Alterações pendentes"
+            : view.save.phase === "saving"
+              ? "Salvando…"
+              : view.save.phase === "failed"
+                ? "Falha ao salvar"
+                : "Salvo"}
+          {" · Último registro " +
+            new Date(view.save.savedAt).toLocaleTimeString("pt-BR", {
+              hour: "2-digit",
+              minute: "2-digit",
+            })}
+        </p>
+      )}
       <button
         type="button"
         className="button secondary"

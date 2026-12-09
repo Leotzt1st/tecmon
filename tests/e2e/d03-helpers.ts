@@ -8,17 +8,20 @@ import {
   type Socket,
 } from "node:net";
 import { startServer } from "../../apps/server/src/runtime.js";
+import type { DatabaseConfig } from "../../apps/server/src/database.js";
 import { sceneCanvas } from "./world-helpers.js";
 
 export async function serveMultiplayer(
   interruptible = false,
   clockFixture?: (elapsedSeconds: number) => number,
+  database?: DatabaseConfig,
 ) {
   const backend = await startServer(
     { httpPort: 0, realtimePort: 0 },
     false,
     undefined,
     clockFixture,
+    database,
   );
   let blocked = false;
   const sockets = new Set<Socket>();

@@ -57,13 +57,15 @@ const touchLabels: Record<Direction, string> = {
   north: "Subir",
 };
 
-function Customization({
+export function Customization({
   initial,
   confirm,
   back,
   online,
   connecting,
   connectionError,
+  permanent = false,
+  cosmeticOnly = false,
 }: {
   initial: Appearance;
   confirm: (appearance: Appearance, name: string) => void;
@@ -71,6 +73,8 @@ function Customization({
   online: boolean;
   connecting: boolean;
   connectionError: string;
+  permanent?: boolean;
+  cosmeticOnly?: boolean;
 }) {
   const [name, setName] = useState("");
   const [appearance, setAppearance] = useState(() =>
@@ -94,15 +98,19 @@ function Customization({
     <section className="trainer panel" aria-labelledby="trainer-title">
       <header className="trainer-header">
         <p>
-          {online ? "Multiplayer local" : "Exploração local de diagnóstico"}
+          {permanent
+            ? "Treinador da conta"
+            : online
+              ? "Multiplayer local"
+              : "Exploração local de diagnóstico"}
         </p>
         <h2 id="trainer-title" ref={heading} tabIndex={-1}>
           Personalize seu treinador
         </h2>
       </header>
-      {online && (
+      {online && !cosmeticOnly && (
         <label className="control">
-          Nome temporário
+          {permanent ? "Nome do treinador" : "Nome temporário"}
           <input
             value={name}
             onChange={(event) => setName(event.target.value)}
@@ -111,7 +119,11 @@ function Customization({
           />
         </label>
       )}
-      {connecting && <p role="status">Conectando ao mundo local…</p>}
+      {connecting && (
+        <p role="status">
+          {permanent ? "Gravando treinador…" : "Conectando ao mundo local…"}
+        </p>
+      )}
       {connectionError && <p role="alert">{connectionError}</p>}
       <div className="trainer-layout">
         <div className="trainer-preview">
@@ -140,41 +152,49 @@ function Customization({
           </select>
         </div>
         <div className="trainer-fields">
-          {appearanceFields.map(({ key, label, options }) => (
-            <label key={key} htmlFor={key}>
-              {label}
-              <select
-                id={key}
-                aria-label={label}
-                value={appearance[key]}
-                onChange={(e) =>
-                  setAppearance({
-                    ...appearance,
-                    [key]: Number(e.currentTarget.value),
-                  })
-                }
-              >
-                {options.map((name, index) => (
-                  <option key={name} value={index}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ))}
+          {appearanceFields
+            .filter(
+              ({ key }) => !cosmeticOnly || (key !== "base" && key !== "skin"),
+            )
+            .map(({ key, label, options }) => (
+              <label key={key} htmlFor={key}>
+                {label}
+                <select
+                  id={key}
+                  aria-label={label}
+                  value={appearance[key]}
+                  onChange={(e) =>
+                    setAppearance({
+                      ...appearance,
+                      [key]: Number(e.currentTarget.value),
+                    })
+                  }
+                >
+                  {options.map((name, index) => (
+                    <option key={name} value={index}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
         </div>
       </div>
       <div className="actions trainer-actions">
         <button
           className="button primary"
-          disabled={connecting || (online && name.trim().length < 3)}
+          disabled={
+            connecting || (online && !cosmeticOnly && name.trim().length < 3)
+          }
           onClick={() => confirm(validatedAppearance(appearance), name)}
         >
           Confirmar aparência
         </button>
         <button
           className="button secondary"
-          onClick={() => setAppearance({ ...defaultAppearance })}
+          onClick={() =>
+            setAppearance(cosmeticOnly ? initial : { ...defaultAppearance })
+          }
         >
           Restaurar padrão
         </button>
@@ -186,7 +206,7 @@ function Customization({
   );
 }
 
-function Exploration({
+export function Exploration({
   choice,
   preference,
   reduced,

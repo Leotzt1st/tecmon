@@ -7,7 +7,8 @@ import { startServer } from "../apps/server/dist/runtime.js";
 import { CharacterStore } from "../apps/server/dist/database.js";
 import { actor, cadence, until } from "./d03-harness.mjs";
 import { appearances } from "./d04-fixtures.mjs";
-import { backup, restoreToFreshDatabase, unseal } from "./d04-backup.mjs";
+import { backup, restoreToFreshDatabase } from "./d04-backup.mjs";
+import { verifyArchive } from "./d04-backup-stream.mjs";
 import {
   clientOptions,
   inspect,
@@ -18,7 +19,7 @@ import {
 
 const purpose = "verify_" + randomBytes(6).toString("hex");
 const config = await openDatabase(purpose);
-const out = ".local/d04/evidence/database";
+const out = process.env.TECMON_TEST_EVIDENCE ?? ".local/d04/evidence/database";
 await mkdir(out, { recursive: true });
 const checks = {};
 const password = randomBytes(21).toString("base64url");
@@ -481,8 +482,12 @@ try {
   assert.ok(snapshot.protectedBytes > 0);
   const modified = await readFile(snapshot.final);
   modified[modified.length - 1] ^= 1;
-  assert.throws(() => unseal(modified, config.backupKey));
-  assert.throws(() => unseal(modified.subarray(0, 20), config.backupKey));
+  const altered = fixture + "/altered.enc";
+  await writeFile(altered, modified);
+  await assert.rejects(verifyArchive(altered, config.backupKey));
+  const truncated = fixture + "/truncated.enc";
+  await writeFile(truncated, modified.subarray(0, 20));
+  await assert.rejects(verifyArchive(truncated, config.backupKey));
   restored = await restoreToFreshDatabase(snapshot.final, config.backupKey);
   const before = await sql(
     config,
@@ -518,6 +523,14 @@ try {
   );
   players.push(restoredActor);
   assert.equal(restoredActor.state.map, final.map_id);
+  assert.deepEqual(restoredActor.state.self.appearance, {
+    ...appearances,
+    ...cosmetic,
+  });
+  const telemetry = restoreRuntime.diagnostics();
+  assert.equal(telemetry.database.instanceLock, 1);
+  assert.ok(telemetry.database.commitMs.count > 0);
+  assert.equal(telemetry.authentication.waiting, 0);
   await assert.rejects(
     restoreToFreshDatabase(snapshot.final, randomBytes(32).toString("hex")),
   );
@@ -531,16 +544,30 @@ try {
     wrongKeyRejected: true,
     changedTagRejected: true,
     truncatedBackupRejected: true,
+    version: snapshot.version,
+    appearanceRestored: true,
   };
 } catch (error) {
   checks.failure = { kind: error.name, message: error.message };
   process.exitCode = 1;
 } finally {
-  await Promise.allSettled(players.map((player) => player.close()));
-  await restoreRuntime?.close();
-  await server?.close();
-  if (restored) stopDatabase(restored.purpose);
-  stopDatabase(purpose);
+  try {
+    await Promise.allSettled(players.map((player) => player.close()));
+    await restoreRuntime?.close();
+    await server?.close();
+  } catch {
+    checks.runtimeCleanupFailed = true;
+    process.exitCode = 1;
+  }
+  checks.clusterCleanupFailed = 0;
+  for (const cluster of [restored?.purpose, purpose].filter(Boolean)) {
+    try {
+      stopDatabase(cluster);
+    } catch {
+      checks.clusterCleanupFailed++;
+      process.exitCode = 1;
+    }
+  }
   await writeFile(out + "/integration.json", JSON.stringify(checks, null, 2));
   console.log(JSON.stringify(checks));
 }

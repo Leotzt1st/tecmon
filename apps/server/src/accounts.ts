@@ -15,6 +15,7 @@ import {
 } from "./database.js";
 import { hashPassword, validPassword, verifyPassword } from "./passwords.js";
 import type { createWorld } from "./world.js";
+import { Timing } from "./timing.js";
 
 const cookieName = "tecmon_d04";
 const csrfHeader = "x-tecmon-request";
@@ -101,6 +102,7 @@ function characterView(character: Character) {
     slot: character.slot,
     name: character.displayName,
     appearance: parseAppearance(character.appearance) ?? defaultAppearance,
+    revision: character.revision,
     map: character.map,
     savedAt: character.savedAt,
     controlled: character.controlled,
@@ -114,6 +116,27 @@ export function registerAccounts(
   world: ReturnType<typeof createWorld>,
 ) {
   let hashing = 0;
+  let deriving = 0;
+  const metric = {
+    requests: 0,
+    admitted: 0,
+    rejected: 0,
+    busy: 0,
+    peakAdmission: 0,
+    peakDeriving: 0,
+  };
+  const httpTime = new Timing();
+  const hashTime = new Timing();
+  const verifyTime = new Timing();
+  const derive = async <T>(timer: Timing, work: () => Promise<T>) => {
+    deriving++;
+    metric.peakDeriving = Math.max(metric.peakDeriving, deriving);
+    try {
+      return await timer.measure(work);
+    } finally {
+      deriving--;
+    }
+  };
   let dummy: Promise<string> | undefined;
   const attempts = new Map<string, { until: number; count: number }>();
   function failures(key: string, increment = false) {
@@ -142,11 +165,23 @@ export function registerAccounts(
       auth: AuthSession | undefined,
     ) => Promise<unknown>,
     publicRoute = false,
+    allowInactiveSession = false,
   ) {
     app.route({
       method,
       url,
       bodyLimit: 2048,
+      ...(publicRoute
+        ? {
+            onResponse: async (
+              _request: FastifyRequest,
+              reply: FastifyReply,
+            ) => {
+              metric.requests++;
+              httpTime.record(reply.elapsedTime);
+            },
+          }
+        : {}),
       errorHandler(error, request, reply) {
         if (error.code === "FST_ERR_CTP_BODY_TOO_LARGE")
           return failure(reply, "PAYLOAD_TOO_LARGE");
@@ -165,7 +200,7 @@ export function registerAccounts(
           if (!publicRoute) {
             const token = getToken(request);
             if (token) auth = await store.authenticate(digest(token));
-            if (!auth) return failure(reply, "AUTH");
+            if (!auth && !allowInactiveSession) return failure(reply, "AUTH");
           }
           return await run(request, reply, store, auth);
         } catch (error) {
@@ -196,16 +231,22 @@ export function registerAccounts(
           failures("ip:" + mode + ":" + request.ip, true) > 150 ||
           hashing >= 2 ||
           (mode === "login" && failures(userKey) >= 5)
-        )
+        ) {
+          metric.rejected++;
+          if (hashing >= 2) metric.busy++;
           return failure(reply, "RATE");
+        }
         hashing++;
+        metric.admitted++;
+        metric.peakAdmission = Math.max(metric.peakAdmission, hashing);
         try {
+          const password = input.password;
           const token = randomBytes(32).toString("base64url");
           let issued: AuthSession;
           if (mode === "register") {
             issued = await db.createAccount(
               input.username,
-              await hashPassword(input.password),
+              await derive(hashTime, () => hashPassword(password)),
               digest(token),
             );
             reply.code(201);
@@ -213,10 +254,12 @@ export function registerAccounts(
             const account = await db.findAccount(uname);
             const previous =
               account?.passwordHash ??
-              (await (dummy ??= hashPassword(
-                randomBytes(32).toString("base64url"),
+              (await (dummy ??= derive(hashTime, () =>
+                hashPassword(randomBytes(32).toString("base64url")),
               )));
-            const valid = await verifyPassword(input.password, previous);
+            const valid = await derive(verifyTime, () =>
+              verifyPassword(password, previous),
+            );
             if (!account || account.status !== "active" || !valid) {
               failures(userKey, true);
               return failure(reply, "AUTH");
@@ -269,6 +312,11 @@ export function registerAccounts(
           !exact(input, [])
         )
           return failure(reply, "INVALID");
+        if (!auth && action === "logout") {
+          setCookie(reply, "", 0);
+          // The retry can confirm revocation, but the previous final save is unknown.
+          return { ok: true, saved: null };
+        }
         const id =
           action === "logout"
             ? auth!.id
@@ -280,6 +328,8 @@ export function registerAccounts(
         const saved = await world.revokeAuthentication(revoked);
         return { ok: true, saved };
       },
+      false,
+      action === "logout",
     );
   }
   endpoint("GET", "/api/v1/characters", async (_req, _reply, db, auth) => ({
@@ -330,9 +380,19 @@ export function registerAccounts(
         input && parseAppearance({ ...defaultAppearance, ...input });
       if (!isId(id) || !exact(input, cosmeticKeys) || !cosmetic)
         return failure(reply, "INVALID");
+      const match = request.headers["if-match"];
+      if (
+        match !== undefined &&
+        (typeof match !== "string" || !/^"[0-9]{1,19}"$/.test(match))
+      )
+        return failure(reply, "INVALID");
       const { hair, hairColor, outfit, outfitColor } = cosmetic;
-      await db.edit(auth!, id, { hair, hairColor, outfit, outfitColor });
-      const [character] = await db.listCharacters(auth!, id);
+      const character = await db.edit(
+        auth!,
+        id,
+        { hair, hairColor, outfit, outfitColor },
+        match?.slice(1, -1),
+      );
       return characterView(character);
     },
   );
@@ -350,4 +410,14 @@ export function registerAccounts(
       return "code" in result ? failure(reply, result.code!) : result;
     },
   );
+  return () => ({
+    ...metric,
+    inAdmission: hashing,
+    inDerivation: deriving,
+    admissionLimit: 2,
+    waiting: 0,
+    httpMs: httpTime.snapshot(),
+    hashMs: hashTime.snapshot(),
+    verifyMs: verifyTime.snapshot(),
+  });
 }

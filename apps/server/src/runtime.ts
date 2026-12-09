@@ -17,7 +17,12 @@ export async function startServer(
   const store = database ? new CharacterStore(database) : undefined;
   const realtime = createRealtime(permitFixture, clockFixture, store);
   const app = createApp(() => ready, logger);
-  registerAccounts(app, store, realtime.origins, realtime.world);
+  const authDiagnostics = registerAccounts(
+    app,
+    store,
+    realtime.origins,
+    realtime.world,
+  );
   app.post("/api/v1/world/guest", async (request, reply) => {
     if (request.headers.origin && !realtime.origins.has(request.headers.origin))
       return reply.code(403).send({ code: "UNAVAILABLE" });
@@ -72,6 +77,11 @@ export async function startServer(
       close,
       allowWebOrigin: realtime.allowWebOrigin,
       world: realtime.world.diagnostics,
+      diagnostics: () => ({
+        database: store?.diagnostics() ?? null,
+        authentication: authDiagnostics(),
+        persistence: realtime.world.persistenceDiagnostics(),
+      }),
     };
   } catch (error) {
     await close();

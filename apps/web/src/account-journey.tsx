@@ -30,6 +30,7 @@ type Character = {
   slot: number;
   name: string;
   appearance: Appearance;
+  revision: string;
   map: string;
   savedAt: string;
   controlled: boolean;
@@ -56,6 +57,7 @@ const labels: Record<string, string> = {
   TAKEN: "Esse nome de usuário está indisponível.",
   SESSIONS_FULL: "Limite de sessões da conta atingido.",
   SLOT_USED: "Essa vaga já foi preenchida. Atualize a lista.",
+  STALE: "O treinador mudou em outra sessão. Selecione a vaga novamente.",
   UNAVAILABLE:
     "Contas temporariamente indisponíveis. A exploração como convidado continua disponível.",
 };
@@ -70,6 +72,7 @@ async function api<T>(
   method = "GET",
   payload?: object,
   signal?: AbortSignal,
+  revision?: string,
 ): Promise<T> {
   const response = await fetch("/api/v1/" + route, {
     signal: signal
@@ -79,7 +82,13 @@ async function api<T>(
     headers:
       method === "GET"
         ? undefined
-        : { "content-type": "application/json", "x-tecmon-request": "1" },
+        : {
+            "content-type": "application/json",
+            "x-tecmon-request": "1",
+            ...(revision === undefined
+              ? {}
+              : { "if-match": '"' + revision + '"' }),
+          },
     body: method === "GET" ? undefined : JSON.stringify(payload ?? {}),
   });
   const data = await response.json();
@@ -130,6 +139,7 @@ export default function AccountJourney({ back, ...settings }: Props) {
   const [view, setView] = useState<ConnectionView>();
   const active = useRef<WorldConnection>(undefined);
   const heading = useRef<HTMLHeadingElement>(null);
+  const alert = useRef<HTMLParagraphElement>(null);
   const working = useRef(false);
 
   async function refresh(signal?: AbortSignal) {
@@ -176,6 +186,9 @@ export default function AccountJourney({ back, ...settings }: Props) {
   useEffect(() => {
     heading.current?.focus();
   }, [account, mode, loading, edit, playing]);
+  useEffect(() => {
+    if (notice) alert.current?.focus();
+  }, [notice]);
 
   async function run(task: () => Promise<void>) {
     if (working.current) return;
@@ -214,12 +227,26 @@ export default function AccountJourney({ back, ...settings }: Props) {
     void run(async () => {
       if (edit.character) {
         const { hair, hairColor, outfit, outfitColor } = appearance;
-        await api("characters/" + edit.character.id + "/appearance", "PATCH", {
-          hair,
-          hairColor,
-          outfit,
-          outfitColor,
-        });
+        try {
+          await api(
+            "characters/" + edit.character.id + "/appearance",
+            "PATCH",
+            {
+              hair,
+              hairColor,
+              outfit,
+              outfitColor,
+            },
+            undefined,
+            edit.character.revision,
+          );
+        } catch (error) {
+          if (error instanceof ApiError && error.code === "STALE") {
+            setEdit(undefined);
+            await refresh();
+          }
+          throw error;
+        }
       } else {
         await api("characters", "POST", { slot: edit.slot, name, appearance });
       }
@@ -324,7 +351,11 @@ export default function AccountJourney({ back, ...settings }: Props) {
           Voltar ao menu
         </button>
       </header>
-      {notice && <p role="alert">{notice}</p>}
+      {notice && (
+        <p role="alert" ref={alert} tabIndex={-1}>
+          {notice}
+        </p>
+      )}
       {loading && <p role="status">Consultando conta…</p>}
       {!loading && !account && (
         <>
@@ -516,7 +547,7 @@ export default function AccountJourney({ back, ...settings }: Props) {
               disabled={busy}
               onClick={() =>
                 void run(async () => {
-                  const result = await api<{ saved: boolean }>(
+                  const result = await api<{ saved: boolean | null }>(
                     "auth/logout",
                     "POST",
                   );

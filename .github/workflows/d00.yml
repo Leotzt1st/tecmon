@@ -12,6 +12,7 @@ on:
         feat/d03-authoritative-multiplayer,
         fix/d03-final-validation,
         feat/d04-authentication-persistence,
+        fix/d04-final-validation,
       ]
   pull_request:
 

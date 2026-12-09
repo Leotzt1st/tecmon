@@ -23,7 +23,7 @@ import {
   type Control,
   type SavedPosition,
 } from "./database.js";
-import { CharacterPersistence } from "./persistence.js";
+import { CharacterPersistence, PersistenceMetrics } from "./persistence.js";
 import {
   aoiEnter,
   aoiLeave,
@@ -105,6 +105,7 @@ export function createWorld(
   const sessions = new Map<string, Session>();
   const tickets = new Map<string, Ticket>();
   const durable = new Set<Session>();
+  const persistenceMetrics = new PersistenceMetrics();
   const pendingReleases = new Map<string, Control>();
   let closing = false;
   let maintenance: ReturnType<typeof setInterval> | undefined;
@@ -207,12 +208,15 @@ export function createWorld(
       .portals.find((portal) => onPortal(session.player, portal))?.id;
   }
   function sendSave(session: Session) {
-    if (session.socket && session.durable)
+    if (session.socket && session.durable) {
+      if (session.durable.status().phase === "saved")
+        persistenceMetrics.published++;
       envelope(session.socket, {
         v: 1,
         type: "save",
         ...session.durable.status(),
       });
+    }
   }
   function openSocket(socket: Client) {
     return (socket.ref as { readyState?: number }).readyState === 1;
@@ -244,7 +248,7 @@ export function createWorld(
           if (p.unresolved) saved = false;
           else {
             try {
-              await p.checkpoint(position(session));
+              await p.checkpoint(position(session), false, false, "final");
             } catch {
               saved = false;
             }
@@ -320,6 +324,7 @@ export function createWorld(
         control,
         character,
         position(session),
+        persistenceMetrics,
       );
       session.durable = p;
       const owned = session;
@@ -956,6 +961,15 @@ export function createWorld(
       return results.filter((saved) => !saved).length;
     },
     rooms: listings,
+    persistenceDiagnostics: () => {
+      let oldest: number | null = null;
+      const now = Date.now();
+      for (const session of durable) {
+        const saved = session.durable?.status().savedAt;
+        if (saved !== undefined) oldest = Math.max(oldest ?? 0, now - saved);
+      }
+      return persistenceMetrics.snapshot(oldest);
+    },
     diagnostics: () => ({
       ...stats,
       tickWorkMs: percentiles(tickDurations),

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
@@ -47,19 +47,24 @@ function prefixPrivate() {
     );
   }
 }
+function pgExecutable(command) {
+  assert.ok(["pg_ctl", "initdb", "pg_dump", "pg_restore"].includes(command));
+  return resolve(pgBin, command + (process.platform === "win32" ? ".exe" : ""));
+}
+
+export function pgProcess(command, args, options) {
+  return spawn(pgExecutable(command), args, { windowsHide: true, ...options });
+}
+
 export function pgCommand(command, args, options = {}) {
   try {
-    return execFileSync(
-      resolve(pgBin, command + (process.platform === "win32" ? ".exe" : "")),
-      args,
-      {
-        windowsHide: true,
-        maxBuffer: 32 * 1024 * 1024,
-        timeout: 45000,
-        stdio: ["pipe", "pipe", "pipe"],
-        ...options,
-      },
-    );
+    return execFileSync(pgExecutable(command), args, {
+      windowsHide: true,
+      maxBuffer: 32 * 1024 * 1024,
+      timeout: command === "initdb" || command === "pg_ctl" ? 120000 : 45000,
+      stdio: ["pipe", "pipe", "pipe"],
+      ...options,
+    });
   } catch {
     throw Error(
       "Falha na ferramenta PostgreSQL " +
@@ -216,7 +221,7 @@ function start(config, paths) {
     " -c max_connections=20 -c shared_buffers=32MB -c log_min_error_statement=panic";
   pgCommand(
     "pg_ctl",
-    ["start", "-w", "-t", "25", "-D", paths.data, "-l", paths.log, "-o", args],
+    ["start", "-w", "-t", "75", "-D", paths.data, "-l", paths.log, "-o", args],
     { stdio: "ignore" },
   );
 }
@@ -224,6 +229,10 @@ function start(config, paths) {
 export async function openDatabase(purpose, { apply = true } = {}) {
   prefixPrivate();
   const paths = clusterPaths(purpose);
+  assert.ok(
+    !existsSync(resolve(paths.dir, "restore.pending")),
+    "Restauração incompleta.",
+  );
   if (existsSync(paths.configFile)) {
     const config = JSON.parse(readFileSync(paths.configFile, "utf8"));
     assert.equal(config.database, "tecmon_d04_" + purpose);
@@ -310,7 +319,7 @@ export function stopDatabase(purpose) {
   if (existsSync(resolve(paths.data, "postmaster.pid")))
     pgCommand(
       "pg_ctl",
-      ["stop", "-w", "-t", "20", "-m", "fast", "-D", paths.data],
+      ["stop", "-w", "-t", "75", "-m", "fast", "-D", paths.data],
       { stdio: "ignore" },
     );
 }
@@ -318,6 +327,13 @@ export function stopDatabase(purpose) {
 export function databaseRunning(purpose) {
   const paths = clusterPaths(purpose);
   return existsSync(resolve(paths.data, "postmaster.pid"));
+}
+
+export function setRestorePending(purpose, pending) {
+  assert.match(purpose, /^restore_[a-f0-9]{16}$/);
+  const marker = resolve(clusterPaths(purpose).dir, "restore.pending");
+  if (pending) writeFileSync(marker, "", { flag: "wx", mode: 0o600 });
+  else unlinkSync(marker);
 }
 export async function inspect(config) {
   return withClient(clientOptions(config, "runtime"), async (conn) => {

@@ -1,7 +1,8 @@
-import pg, { type PoolClient } from "pg";
+import pg, { type PoolClient, type QueryResultRow } from "pg";
 import { randomUUID } from "node:crypto";
 import type { Appearance } from "@tecmon/world-engine/appearance";
 import type { Direction, MapId, SpawnPoint } from "@tecmon/world-engine/map";
+import { Timing } from "./timing.js";
 
 export type DatabaseConfig = {
   port: number;
@@ -106,6 +107,27 @@ export class CharacterStore {
   private pool: pg.Pool;
   private lock?: PoolClient;
   private healthy = false;
+  private readonly acquireTime = new Timing();
+  private readonly useTime = new Timing();
+  private readonly queryTime = new Timing();
+  private readonly transactionTime = new Timing();
+  private readonly commitTime = new Timing();
+  private readonly transactionBodyTime = new Timing();
+  private readonly checkout = new WeakMap<PoolClient, number>();
+  private acquired = 0;
+  private released = 0;
+  private discarded = 0;
+  private peakActive = 0;
+  private peakWaiting = 0;
+  private acquireFailures = 0;
+  private acquireTimeouts = 0;
+  private checkoutErrors = 0;
+  private readonly onCheckoutError = () => {
+    this.checkoutErrors++;
+  };
+  private commits = 0;
+  private failedCommits = 0;
+  private rollbacks = 0;
   constructor(config: DatabaseConfig) {
     this.pool = new pg.Pool({
       host: "127.0.0.1",
@@ -122,10 +144,27 @@ export class CharacterStore {
       application_name: "tecmon-d04",
     });
     this.pool.on("error", () => {});
+    this.pool.on("acquire", (client) => {
+      this.acquired++;
+      this.checkout.set(client, performance.now());
+      client.on("error", this.onCheckoutError);
+      this.peakActive = Math.max(
+        this.peakActive,
+        this.acquired - this.released,
+      );
+    });
+    this.pool.on("release", (_error, client) => {
+      this.released++;
+      client.off("error", this.onCheckoutError);
+      const started = this.checkout.get(client);
+      if (client !== this.lock && started !== undefined)
+        this.useTime.record(performance.now() - started);
+    });
+    this.pool.on("remove", () => this.discarded++);
   }
 
   async start() {
-    const mutex = await this.pool.connect();
+    const mutex = await this.connect(this.pool);
     try {
       const check = await mutex.query<{ ok: boolean }>(
         "SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) AS ok FROM pg_roles WHERE rolname = current_user",
@@ -166,24 +205,87 @@ export class CharacterStore {
     if (!this.healthy) throw new StoreFailure("UNAVAILABLE");
     return this.pool;
   }
+  private async connect(pool: pg.Pool) {
+    const started = performance.now();
+    try {
+      const acquiring = pool.connect();
+      this.peakWaiting = Math.max(this.peakWaiting, pool.waitingCount);
+      return await acquiring;
+    } catch (error) {
+      this.acquireFailures++;
+      if (error instanceof Error && /timeout/i.test(error.message))
+        this.acquireTimeouts++;
+      throw error;
+    } finally {
+      this.acquireTime.record(performance.now() - started);
+    }
+  }
+  private async query<T extends QueryResultRow = QueryResultRow>(
+    statement: string,
+    values?: unknown[],
+  ) {
+    const client = await this.connect(this.activePool);
+    try {
+      return await this.queryTime.measure(() =>
+        client.query<T>(statement, values),
+      );
+    } finally {
+      client.release();
+    }
+  }
   private async transaction<T>(fn: (client: PoolClient) => Promise<T>) {
-    const client = await this.activePool.connect();
+    const client = await this.connect(this.activePool);
+    const started = performance.now();
+    let committing = false;
     let discard = false;
     try {
       await client.query("BEGIN");
-      const value = await fn(client);
-      await client.query("COMMIT");
+      const value = await this.transactionBodyTime.measure(() => fn(client));
+      committing = true;
+      await this.commitTime.measure(() => client.query("COMMIT"));
+      this.commits++;
       return value;
     } catch (error) {
+      if (committing) this.failedCommits++;
       try {
         await client.query("ROLLBACK");
+        this.rollbacks++;
       } catch {
         discard = true;
       }
       throw error;
     } finally {
+      this.transactionTime.record(performance.now() - started);
       client.release(discard);
     }
+  }
+  diagnostics() {
+    const { totalCount, idleCount, waitingCount } = this.pool;
+    return {
+      configured: this.pool.options.max,
+      instanceLock: this.lock && this.healthy ? 1 : 0,
+      total: totalCount,
+      active: totalCount - idleCount,
+      idle: idleCount,
+      waiting: waitingCount,
+      peakActive: this.peakActive,
+      peakWaiting: this.peakWaiting,
+      acquired: this.acquired,
+      released: this.released,
+      removed: this.discarded,
+      acquireFailures: this.acquireFailures,
+      acquireTimeouts: this.acquireTimeouts,
+      checkoutErrors: this.checkoutErrors,
+      commitsAcknowledged: this.commits,
+      commitFailures: this.failedCommits,
+      rollbacks: this.rollbacks,
+      acquireMs: this.acquireTime.snapshot(),
+      useMs: this.useTime.snapshot(),
+      queryMs: this.queryTime.snapshot(),
+      transactionMs: this.transactionTime.snapshot(),
+      sqlBodyMs: this.transactionBodyTime.snapshot(),
+      commitMs: this.commitTime.snapshot(),
+    };
   }
   async createAccount(username: string, passwordHash: string, digest: Buffer) {
     try {
@@ -201,7 +303,7 @@ export class CharacterStore {
     }
   }
   async findAccount(username: string) {
-    const result = await this.activePool.query<Account>(
+    const result = await this.query<Account>(
       'SELECT id, username, password_hash AS "passwordHash", status FROM tecmon.accounts WHERE username_normalized = $1',
       [username],
     );
@@ -239,27 +341,25 @@ export class CharacterStore {
     });
   }
   async authenticate(digest: Buffer) {
-    const info = await this.activePool.query<AuthSession>(
+    const info = await this.query<AuthSession>(
       activeSession + "AND s.token_digest = $1",
       [digest],
     );
     return info.rows[0];
   }
   async stillAuthorized(id: string) {
-    return !!(
-      await this.activePool.query(activeSession + "AND s.id = $1", [id])
-    ).rowCount;
+    return !!(await this.query(activeSession + "AND s.id = $1", [id])).rowCount;
   }
   async sessions(auth: AuthSession) {
     return (
-      await this.activePool.query(
+      await this.query(
         'SELECT id, created_at AS "createdAt", expires_at AS "expiresAt", id = $2 AS current FROM tecmon.auth_sessions WHERE account_id = $1 AND revoked_at IS NULL AND expires_at > clock_timestamp() ORDER BY created_at DESC',
         [auth.accountId, auth.id],
       )
     ).rows;
   }
   async revoke(auth: AuthSession, id: string | null) {
-    const result = await this.activePool.query<{ id: string }>(
+    const result = await this.query<{ id: string }>(
       "UPDATE tecmon.auth_sessions SET revoked_at = clock_timestamp() WHERE account_id = $1 AND revoked_at IS NULL AND CASE WHEN $3::uuid IS NULL THEN id <> $2 ELSE id = $3 END RETURNING id",
       [auth.accountId, auth.id, id],
     );
@@ -267,7 +367,7 @@ export class CharacterStore {
   }
   async listCharacters(auth: AuthSession, id?: string) {
     return (
-      await this.activePool.query<Character>(
+      await this.query<Character>(
         "SELECT " +
           characterFields +
           " " +
@@ -332,17 +432,28 @@ export class CharacterStore {
     auth: AuthSession,
     id: string,
     edit: Pick<Appearance, "hair" | "hairColor" | "outfit" | "outfitColor">,
+    expectedRevision?: string,
   ) {
-    await this.transaction(async (db) => {
-      await this.lockCharacter(db, auth, id);
+    return await this.transaction(async (db) => {
+      const character = await this.lockCharacter(db, auth, id);
+      if (
+        expectedRevision !== undefined &&
+        expectedRevision !== character.revision
+      )
+        throw new StoreFailure("STALE");
       await db.query(
         "UPDATE tecmon.characters SET appearance = appearance || $2::jsonb, updated_at = clock_timestamp() WHERE id = $1",
         [id, edit],
       );
-      await db.query(
-        "UPDATE tecmon.character_state SET checkpoint_revision = checkpoint_revision + 1, saved_at = clock_timestamp() WHERE character_id = $1",
+      const updated = await db.query<Pick<Character, "revision" | "savedAt">>(
+        'UPDATE tecmon.character_state SET checkpoint_revision = checkpoint_revision + 1, saved_at = clock_timestamp() WHERE character_id = $1 RETURNING checkpoint_revision AS revision, saved_at AS "savedAt"',
         [id],
       );
+      return {
+        ...character,
+        ...updated.rows[0],
+        appearance: { ...(character.appearance as Appearance), ...edit },
+      };
     });
   }
   async acquire(auth: AuthSession, characterId: string) {
@@ -406,7 +517,7 @@ export class CharacterStore {
     });
   }
   async release(control: Control) {
-    await this.activePool.query(
+    await this.query(
       "UPDATE tecmon.character_state SET control_id = NULL WHERE character_id = $1 AND control_generation = $2 AND control_id = $3",
       [control.characterId, control.generation, control.controlId],
     );

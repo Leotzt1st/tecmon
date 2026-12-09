@@ -1,83 +1,32 @@
 import assert from "node:assert/strict";
-import {
-  createCipheriv,
-  createDecipheriv,
-  createHash,
-  randomBytes,
-} from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
-  readFileSync,
   readdirSync,
   renameSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { basename, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import pg from "pg";
+import { verifyArchive, writeArchive } from "./d04-backup-stream.mjs";
 import {
   clientOptions,
   databaseRunning,
   migrate,
   openDatabase,
-  pgCommand,
+  pgProcess,
   postgresEnvironment,
+  setRestorePending,
   stopDatabase,
 } from "./d04-db.mjs";
 
-const prefix = Buffer.from("TECMON-D04-A256GCM-1\0");
-const maxDump = 32 * 1024 * 1024;
 const safe = /^tecmon-backup-\d{8}T\d{9}Z-[a-f0-9]{8}\.enc$/;
-const hash = (value) => createHash("sha256").update(value).digest("hex");
 const backupRoot = (purpose) =>
   resolve(".local/d04/private", "backups-" + purpose);
-const keyBytes = (key) => {
-  assert.match(key, /^[a-f0-9]{64}$/);
-  return Buffer.from(key, "hex");
-};
-
-function seal(bytes, key, metadata) {
-  const header = Buffer.from(JSON.stringify(metadata));
-  const length = Buffer.alloc(2);
-  length.writeUInt16BE(header.length);
-  const nonce = randomBytes(12);
-  const aad = Buffer.concat([prefix, length, header, nonce]);
-  const cipher = createCipheriv("aes-256-gcm", keyBytes(key), nonce, {
-    authTagLength: 16,
-  });
-  cipher.setAAD(aad);
-  const encrypted = Buffer.concat([cipher.update(bytes), cipher.final()]);
-  return Buffer.concat([aad, encrypted, cipher.getAuthTag()]);
-}
-
-export function unseal(file, key) {
-  assert.ok(
-    file.length <= maxDump + 4096 &&
-      file.subarray(0, prefix.length).equals(prefix),
-    "Formato de backup inválido.",
-  );
-  const len = file.readUInt16BE(prefix.length);
-  assert.ok(len > 0 && len <= 2048);
-  const begin = prefix.length + 2;
-  const end = begin + len;
-  assert.ok(end + 12 + 16 < file.length, "Arquivo de backup incompleto.");
-  const nonce = file.subarray(end, end + 12);
-  const decipher = createDecipheriv("aes-256-gcm", keyBytes(key), nonce, {
-    authTagLength: 16,
-  });
-  decipher.setAAD(file.subarray(0, end + 12));
-  decipher.setAuthTag(file.subarray(-16));
-  const dump = Buffer.concat([
-    decipher.update(file.subarray(end + 12, -16)),
-    decipher.final(),
-  ]);
-  return {
-    metadata: JSON.parse(file.subarray(begin, end).toString("utf8")),
-    dump,
-  };
-}
 
 async function query(config, role, sql) {
   const conn = new pg.Client(clientOptions(config, role));
@@ -89,35 +38,87 @@ async function query(config, role, sql) {
   }
 }
 
-function rotate(dir, key) {
-  const files = readdirSync(dir, { withFileTypes: true }).filter(
-    (entry) => entry.isFile() && safe.test(entry.name),
-  );
-  const days = new Set(),
-    weeks = new Set();
-  let verified = 0;
-  for (const entry of files.sort((a, b) => b.name.localeCompare(a.name))) {
-    const file = resolve(dir, entry.name);
-    let stamp;
-    try {
-      stamp = new Date(unseal(readFileSync(file), key).metadata.createdAt);
-      if (!Number.isFinite(stamp.getTime())) continue;
-    } catch {
-      continue;
-    }
-    verified++;
-    const day = stamp.toISOString().slice(0, 10);
-    const week = Math.floor((stamp.getTime() + 3 * 86400000) / 604800000);
-    if (days.size < 7 && !days.has(day)) days.add(day);
-    else if (weeks.size < 4 && !weeks.has(week)) weeks.add(week);
-    else if (verified > 1) unlinkSync(file);
+async function runPostgres(command, args, config, role, signal, stream) {
+  const child = pgProcess(command, args, {
+    env: postgresEnvironment(config, role),
+    stdio:
+      command === "pg_dump"
+        ? ["ignore", "pipe", "ignore"]
+        : ["pipe", "ignore", "ignore"],
+    signal,
+  });
+  const exited = once(child, "close").then(([code]) => {
+    assert.equal(code, 0, command + " não concluiu.");
+  });
+  const transferred = stream(child);
+  try {
+    const [, result] = await Promise.all([exited, transferred]);
+    return result;
+  } catch (error) {
+    child.kill();
+    await Promise.allSettled([exited, transferred]);
+    throw error;
   }
 }
 
-export async function backup(config, purpose) {
+function candidates(dir) {
+  if (!existsSync(dir)) return [];
+  const root = lstatSync(dir);
+  assert.ok(root.isDirectory() && !root.isSymbolicLink());
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && safe.test(entry.name))
+    .map((entry) => entry.name)
+    .sort()
+    .reverse();
+}
+
+async function rotate(dir, key) {
+  const verified = [];
+  for (const name of candidates(dir)) {
+    const file = resolve(dir, name);
+    try {
+      const { metadata } = await verifyArchive(file, key);
+      verified.push({ file, stamp: new Date(metadata.createdAt) });
+    } catch {
+      // Invalid or concurrent removals never count toward retention.
+    }
+  }
+  verified.sort((a, b) => b.stamp - a.stamp || b.file.localeCompare(a.file));
+  const days = new Set(),
+    weeks = new Set();
+  const stale = [];
+  let oldestDailyWeek = Infinity;
+  for (const { file, stamp } of verified) {
+    const day = stamp.toISOString().slice(0, 10);
+    const week = Math.floor((stamp.getTime() + 3 * 86400000) / 604800000); // UTC, segunda-feira
+    if (days.has(day)) stale.push(file);
+    else if (days.size < 7) {
+      days.add(day);
+      oldestDailyWeek = week;
+    } else if (weeks.size < 4 && week < oldestDailyWeek && !weeks.has(week))
+      weeks.add(week);
+    else stale.push(file);
+  }
+  let removed = 0;
+  let rotationErrors = 0;
+  for (const file of stale) {
+    try {
+      if (lstatSync(file).isFile()) {
+        unlinkSync(file);
+        removed++;
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT") rotationErrors++;
+    }
+  }
+  return { daily: days.size, weekly: weeks.size, removed, rotationErrors };
+}
+
+export async function backup(config, purpose, { now = Date.now, signal } = {}) {
   assert.equal(config.database, "tecmon_d04_" + purpose);
   const dir = backupRoot(purpose);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  candidates(dir);
   const start = performance.now();
   const schema = (
     await query(
@@ -126,55 +127,72 @@ export async function backup(config, purpose) {
       "SELECT version, checksum FROM tecmon.schema_migrations ORDER BY version",
     )
   ).rows;
-  const dump = pgCommand("pg_dump", ["-w", "-Fc", "--schema=tecmon"], {
-    env: postgresEnvironment(config, "backup"),
-    maxBuffer: maxDump,
-  });
-  const createdAt = new Date().toISOString();
-  const metadata = { createdAt, schema, sha256: hash(dump) };
-  const protectedDump = seal(dump, config.backupKey, metadata);
-  const restored = unseal(protectedDump, config.backupKey);
-  assert.equal(hash(restored.dump), metadata.sha256);
-  pgCommand("pg_restore", ["--list"], { input: restored.dump });
+  const createdAt = new Date(now()).toISOString();
   const stamp = createdAt.replace(/[-:.]/g, "");
   const name =
     "tecmon-backup-" + stamp + "-" + randomBytes(4).toString("hex") + ".enc";
   assert.match(name, safe);
   const final = resolve(dir, name);
   const part = final + ".part";
+  const timeout = AbortSignal.timeout(180000);
+  const cancel = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  let verified;
   try {
-    writeFileSync(part, protectedDump, { mode: 0o600, flag: "wx" });
+    await runPostgres(
+      "pg_dump",
+      ["-w", "-Fc", "--schema=tecmon"],
+      config,
+      "backup",
+      cancel,
+      (child) =>
+        writeArchive(
+          child.stdout,
+          part,
+          config.backupKey,
+          { createdAt, schema },
+          cancel,
+        ),
+    );
+    verified = await verifyArchive(part, config.backupKey, undefined, cancel);
+    cancel.throwIfAborted();
     renameSync(part, final);
   } finally {
     if (existsSync(part)) unlinkSync(part);
   }
-  rotate(dir, config.backupKey);
+  const rotation = await rotate(dir, config.backupKey);
   return {
     name,
     final,
     durationMs: performance.now() - start,
-    protectedBytes: protectedDump.length,
-    plaintextDigest: metadata.sha256,
+    protectedBytes: verified.protectedBytes,
+    plaintextDigest: verified.sha256,
+    version: verified.version,
+    rotation,
     schema,
   };
 }
 
 export async function restoreToFreshDatabase(file, key) {
   const start = performance.now();
-  const { dump, metadata } = unseal(readFileSync(file), key);
-  assert.equal(hash(dump), metadata.sha256);
+  const signal = AbortSignal.timeout(180000);
+  const { metadata, sha256, version } = await verifyArchive(
+    file,
+    key,
+    undefined,
+    signal,
+  );
   assert.ok(Array.isArray(metadata.schema) && metadata.schema.length > 0);
-  pgCommand("pg_restore", ["--list"], { input: dump });
   const purpose = "restore_" + randomBytes(8).toString("hex");
   const config = await openDatabase(purpose, { apply: false });
   try {
+    setRestorePending(purpose, true);
     const empty = await query(
       config,
       "migrate",
       "SELECT to_regnamespace('tecmon') IS NULL AS empty",
     );
     assert.equal(empty.rows[0].empty, true, "Restauração exige destino novo.");
-    pgCommand(
+    const restored = await runPostgres(
       "pg_restore",
       [
         "-w",
@@ -184,11 +202,13 @@ export async function restoreToFreshDatabase(file, key) {
         "-d",
         config.database,
       ],
-      {
-        env: postgresEnvironment(config, "migrate"),
-        input: dump,
-      },
+      config,
+      "migrate",
+      signal,
+      (child) => verifyArchive(file, key, child.stdin, signal),
     );
+    assert.equal(restored.sha256, sha256, "O backup mudou entre as leituras.");
+    assert.deepEqual(restored.metadata, metadata);
     const schema = await migrate(config);
     assert.deepEqual(
       schema.map(({ version, checksum }) => ({ version, checksum })),
@@ -199,7 +219,8 @@ export async function restoreToFreshDatabase(file, key) {
       "migrate",
       "BEGIN; DELETE FROM tecmon.auth_sessions; UPDATE tecmon.character_state SET control_id = NULL; COMMIT",
     );
-    return { config, purpose, durationMs: performance.now() - start };
+    setRestorePending(purpose, false);
+    return { config, purpose, version, durationMs: performance.now() - start };
   } catch (error) {
     stopDatabase(purpose);
     throw error;
@@ -209,30 +230,25 @@ export async function restoreToFreshDatabase(file, key) {
 export function scheduleBackups(config, purpose, complete) {
   let running = Promise.resolve();
   const check = () => {
-    const dir = backupRoot(purpose);
-    if (existsSync(dir)) {
-      const latest = readdirSync(dir)
-        .filter((item) => safe.test(item))
-        .sort()
-        .at(-1);
-      if (latest) {
-        try {
-          const { metadata } = unseal(
-            readFileSync(resolve(dir, latest)),
-            config.backupKey,
-          );
-          if (Date.now() - Date.parse(metadata.createdAt) < 86400000) return;
-        } catch {
-          /* Create a fresh authenticated backup if validation fails. */
-        }
-      }
-    }
     running = running
-      .then(() => backup(config, purpose))
-      .then(
-        () => complete(true),
-        () => complete(false),
-      );
+      .then(async () => {
+        const dir = backupRoot(purpose);
+        for (const name of candidates(dir)) {
+          try {
+            const { metadata } = await verifyArchive(
+              resolve(dir, name),
+              config.backupKey,
+            );
+            if (Date.now() - Date.parse(metadata.createdAt) < 86400000) return;
+            break;
+          } catch {
+            // An invalid recent archive cannot suppress a valid backup.
+          }
+        }
+        await backup(config, purpose);
+        complete(true);
+      })
+      .catch(() => complete(false));
   };
   check();
   const timer = setInterval(check, 15 * 60000);

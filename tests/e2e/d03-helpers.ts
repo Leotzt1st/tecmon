@@ -10,14 +10,27 @@ import {
 import { startServer } from "../../apps/server/src/runtime.js";
 import { sceneCanvas } from "./world-helpers.js";
 
-export async function serveMultiplayer(interruptible = false) {
-  const backend = await startServer({ httpPort: 0, realtimePort: 0 });
+export async function serveMultiplayer(
+  interruptible = false,
+  clockFixture?: (elapsedSeconds: number) => number,
+) {
+  const backend = await startServer(
+    { httpPort: 0, realtimePort: 0 },
+    false,
+    undefined,
+    clockFixture,
+  );
+  let blocked = false;
   const sockets = new Set<Socket>();
   const interrupt = () => {
     for (const socket of sockets) socket.destroy();
   };
   const tcp = interruptible
     ? createTcpServer((client) => {
+        if (blocked) {
+          client.destroy();
+          return;
+        }
         const server = connect(
           Number(new URL(backend.realtime).port),
           "127.0.0.1",
@@ -67,6 +80,10 @@ export async function serveMultiplayer(interruptible = false) {
       url,
       backend,
       interrupt,
+      blockNetwork(value: boolean) {
+        blocked = value;
+        if (value) interrupt();
+      },
       close: async () => {
         interrupt();
         if (tcp) await new Promise<void>((done) => tcp.close(() => done()));

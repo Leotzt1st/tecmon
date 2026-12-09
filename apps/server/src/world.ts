@@ -25,6 +25,7 @@ import {
   worldChannel,
   worldStep,
   type PublicPlayer,
+  type RemoteMotion,
   type LocalPlayer,
   type WorldEvent,
   type WorldFailure,
@@ -59,6 +60,7 @@ type Link = {
   latest?: WorldInput;
   accepted: number;
   full: boolean;
+  compact: boolean;
   rateAt: number;
   received: number;
   lastError: number;
@@ -66,7 +68,10 @@ type Link = {
   backedUpAt?: number;
 };
 
-export function createWorld(permitFixture?: (name: string) => boolean) {
+export function createWorld(
+  permitFixture?: (name: string) => boolean,
+  clockFixture?: (elapsedSeconds: number) => number,
+) {
   const definitions = mapIds.map((id) =>
     validateMap(
       JSON.parse(
@@ -87,11 +92,24 @@ export function createWorld(permitFixture?: (name: string) => boolean) {
   const epoch = performance.now();
   const tickDurations = new Float64Array(1024);
   const tickIntervals = new Float64Array(1024);
+  const delayThresholds = [0, 5, 10, 25, 50] as const;
+  const roomMetrics = new Map<
+    MapId,
+    {
+      ticks: number;
+      delayed: number[];
+      maxDelayMs: number;
+      deadlineMisses: number;
+      skippedSlots: number;
+      planned: number;
+      started: number;
+      finished: number;
+      lastDelays: Float64Array;
+    }
+  >();
   let measuredTicks = 0;
-  function percentiles(values: Float64Array) {
-    const sorted = values
-      .slice(0, Math.min(values.length, measuredTicks))
-      .sort();
+  function percentiles(values: Float64Array, count = measuredTicks) {
+    const sorted = values.slice(0, Math.min(values.length, count)).sort();
     const percentile = (p: number) =>
       sorted[Math.max(0, Math.ceil(sorted.length * p) - 1)] ?? null;
     return {
@@ -108,12 +126,14 @@ export function createWorld(permitFixture?: (name: string) => boolean) {
     full: 0,
     deltas: 0,
     up: 0,
+    movementUpdates: 0,
     unfiltered: 0,
     removed: 0,
     bytesJson: 0,
     chats: 0,
     transfers: 0,
     resumed: 0,
+    drops: 0,
     backpressure: 0,
     maxTickGapMs: 0,
   };
@@ -122,9 +142,9 @@ export function createWorld(permitFixture?: (name: string) => boolean) {
     [...tickets.values()].filter(
       (t) => t.map === map && (!t.source || t.session.map !== map),
     ).length;
-  const congested = (client: Client) =>
-    ((client.ref as { bufferedAmount?: number }).bufferedAmount ?? 0) >
-    128 * 1024;
+  const socketBuffer = (client: Client) =>
+    (client.ref as { bufferedAmount?: number }).bufferedAmount ?? 0;
+  const congested = (client: Client) => socketBuffer(client) > 128 * 1024;
   const envelope = (client: Client, packet: WorldEvent) => {
     if (!congested(client)) client.send(worldChannel, packet);
   };
@@ -260,6 +280,17 @@ export function createWorld(permitFixture?: (name: string) => boolean) {
       if (o?.bootstrap !== bootstrap || !isMapId(o.map))
         throw new ServerError(403, "PRIVATE_ROOM");
       this.map = maps.get(o.map)!;
+      roomMetrics.set(this.map.id, {
+        ticks: 0,
+        delayed: delayThresholds.map(() => 0),
+        maxDelayMs: 0,
+        deadlineMisses: 0,
+        skippedSlots: 0,
+        planned: 0,
+        started: 0,
+        finished: 0,
+        lastDelays: new Float64Array(512),
+      });
       this.patchRate = null;
       this.nextTick = performance.now() + worldStep * 1000;
       this.scheduleTick();
@@ -300,6 +331,7 @@ export function createWorld(permitFixture?: (name: string) => boolean) {
         seen: new Map(),
         accepted: 0,
         full: true,
+        compact: false,
         rateAt: 0,
         received: 0,
         lastError: -Infinity,
@@ -314,6 +346,7 @@ export function createWorld(permitFixture?: (name: string) => boolean) {
     onDrop(client: Client) {
       const link = this.links.get(client.sessionId);
       if (!link || link.session.socket !== client) return;
+      stats.drops++;
       link.session.socket = undefined;
       link.session.player.gait = "idle";
       link.latest = undefined;
@@ -357,7 +390,22 @@ export function createWorld(permitFixture?: (name: string) => boolean) {
           if (this.disposed) return;
           const now = performance.now();
           if (now + 1 >= this.nextTick) {
+            const planned = this.nextTick;
+            const late = Math.max(0, now - planned);
             this.tick();
+            const finished = performance.now();
+            const metrics = roomMetrics.get(this.map.id)!;
+            metrics.lastDelays[metrics.ticks++ % metrics.lastDelays.length] =
+              late;
+            for (let i = 0; i < delayThresholds.length; i++) {
+              if (late > delayThresholds[i]) metrics.delayed[i]++;
+            }
+            metrics.maxDelayMs = Math.max(metrics.maxDelayMs, late);
+            if (finished > planned + stepMs) metrics.deadlineMisses++;
+            metrics.skippedSlots += Math.floor(late / stepMs);
+            metrics.planned = planned;
+            metrics.started = now;
+            metrics.finished = finished;
             // Correct average cadence without running catch-up ticks in a burst.
             this.nextTick =
               now - this.nextTick >= stepMs
@@ -410,9 +458,11 @@ export function createWorld(permitFixture?: (name: string) => boolean) {
           link.accepted = command.seq;
           link.latest = command;
           return;
+        case "compact":
         case "sync":
           if (now - link.lastSync < 500) return this.reject(client, "RATE");
           link.lastSync = now;
+          if (command.type === "compact") link.compact = true;
           link.full = true;
           return;
         case "ping":
@@ -485,7 +535,8 @@ export function createWorld(permitFixture?: (name: string) => boolean) {
           void transfer(s, s.socket!, portal, this.map);
         } else if (!portal) s.arrived = undefined;
       }
-      const minute = (480 + (now - epoch) / 1000) % 1440;
+      const elapsed = (now - epoch) / 1000;
+      const minute = (clockFixture?.(elapsed) ?? 480 + elapsed) % 1440;
       const players = active.map(
         ({ session: { player: p } }): PublicPlayer => ({
           id: p.id,
@@ -497,6 +548,13 @@ export function createWorld(permitFixture?: (name: string) => boolean) {
           gait: p.gait,
         }),
       );
+      const motions = players.map(({ id, x, y, facing, gait }) => ({
+        id,
+        x,
+        y,
+        facing,
+        gait,
+      }));
       for (const link of active) {
         const self = link.session.player;
         const socket = link.session.socket;
@@ -510,16 +568,21 @@ export function createWorld(permitFixture?: (name: string) => boolean) {
         }
         link.backedUpAt = undefined;
         const up: PublicPlayer[] = [];
+        const motion: RemoteMotion[] = [];
         const left: string[] = [];
         const current = new Set<string>();
-        for (const peer of players) {
+        for (const [i, peer] of players.entries()) {
           if (peer.id === self.id) continue;
           const prior = link.seen.get(peer.id);
           const limit = prior ? aoiLeave : aoiEnter;
           if ((peer.x - self.x) ** 2 + (peer.y - self.y) ** 2 > limit ** 2)
             continue;
           const stamp = [peer.x, peer.y, peer.facing, peer.gait].join(":");
-          if (link.full || prior !== stamp) up.push(peer);
+          if (link.full || !prior) up.push(peer);
+          else if (prior !== stamp) {
+            if (link.compact) motion.push(motions[i]);
+            else up.push(peer);
+          }
           current.add(peer.id);
           link.seen.set(peer.id, stamp);
         }
@@ -537,6 +600,7 @@ export function createWorld(permitFixture?: (name: string) => boolean) {
           full: link.full,
           self,
           up,
+          ...(motion.length ? { motion } : {}),
           left,
           connected: active.length,
           minute,
@@ -544,6 +608,7 @@ export function createWorld(permitFixture?: (name: string) => boolean) {
         if (link.full) stats.full++;
         else stats.deltas++;
         stats.up += up.length;
+        stats.movementUpdates += motion.length;
         stats.removed += left.length;
         stats.unfiltered += active.length - 1;
         stats.bytesJson += Buffer.byteLength(JSON.stringify(packet));
@@ -573,6 +638,28 @@ export function createWorld(permitFixture?: (name: string) => boolean) {
       ...stats,
       tickWorkMs: percentiles(tickDurations),
       tickIntervalMs: percentiles(tickIntervals),
+      roomTicks: Object.fromEntries(
+        [...roomMetrics].map(([map, { lastDelays, ...metrics }]) => [
+          map,
+          {
+            ...metrics,
+            deadline: metrics.planned + worldStep * 1000,
+            delayMs: percentiles(lastDelays, metrics.ticks),
+          },
+        ]),
+      ),
+      bufferedBytes: [...sessions.values()].reduce(
+        (total, session) =>
+          total + (session.socket ? socketBuffer(session.socket) : 0),
+        0,
+      ),
+      activeByMap: Object.fromEntries(
+        mapIds.map((map) => [
+          map,
+          [...sessions.values()].filter((s) => s.map === map && s.socket)
+            .length,
+        ]),
+      ),
       rooms: listings.size,
       sessions: sessions.size,
       reserved: tickets.size,

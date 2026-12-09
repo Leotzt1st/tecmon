@@ -2,6 +2,8 @@ import { Client } from "@colyseus/sdk";
 import { fork } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { monitorEventLoopDelay } from "node:perf_hooks";
+import { createRequire } from "node:module";
+import { writeHeapSnapshot } from "node:v8";
 import { setTimeout as sleep } from "node:timers/promises";
 import { startServer } from "../apps/server/dist/runtime.js";
 
@@ -26,10 +28,20 @@ if (process.argv[2] === "--worker") {
         at: performance.now(),
         cpu: process.cpuUsage(),
         memory: process.memoryUsage(),
+        resources: process.getActiveResourcesInfo(),
         delay: { p95Ms: delay.percentile(95) / 1e6, maxMs: delay.max / 1e6 },
         world: runtime.world(),
       });
       delay.reset();
+    } else if (message?.snapshot) {
+      process.send({ snapshot: writeHeapSnapshot(message.snapshot) });
+    } else if (message?.retireTestRoom) {
+      const { matchMaker } = createRequire(
+        new URL("../apps/server/package.json", import.meta.url),
+      )("@colyseus/core");
+      const room = matchMaker.getLocalRoomById(message.retireTestRoom);
+      if (room) await room.disconnect();
+      process.send({ retired: !!room });
     } else if (message === "close") {
       await closeWorker();
     }
@@ -47,7 +59,7 @@ export async function isolatedServer() {
       const timer = setTimeout(() => {
         finish();
         reject(Error("Timeout servidor isolado"));
-      }, 12000);
+      }, 30000);
       const end = (code) => {
         finish();
         reject(Error("Servidor isolado saiu: " + code));
@@ -66,10 +78,15 @@ export async function isolatedServer() {
       if (command) child.send(command);
     });
   }
-  const address = await receive();
+  const address = await receive().catch((error) => {
+    child.kill();
+    throw error;
+  });
   return {
     ...address,
     stats: () => receive("stats"),
+    snapshot: (path) => receive({ snapshot: path }),
+    retireTestRoom: (id) => receive({ retireTestRoom: id }),
     close: () =>
       new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
@@ -133,19 +150,24 @@ export async function until(predicate, label, timeout = 9000) {
   throw Error(label);
 }
 
-export async function actor(server, name, reservation) {
+export async function actor(server, name, reservation, holdTransfer = false) {
   const sdk = new Client(server.realtime);
   const entry = reservation ?? (await admission(server, name));
   if (!entry.seat) throw Error(entry.code);
   const agent = {
     room: null,
     state: null,
+    lastFull: null,
     seq: 0,
     events: [],
     direction: null,
     run: false,
     transfer: null,
+    offer: null,
+    offers: 0,
+    inTransit: false,
     reconnected: 0,
+    drops: 0,
     metrics: {
       packets: 0,
       jsonBytes: 0,
@@ -162,7 +184,9 @@ export async function actor(server, name, reservation) {
   function listen(room) {
     agent.room = room;
     agent.state = null;
+    agent.lastFull = null;
     agent.seq = 0;
+    agent.inTransit = false;
     room.reconnection.minUptime = 0;
     room.reconnection.minDelay = 150;
     room.reconnection.maxDelay = 500;
@@ -170,22 +194,28 @@ export async function actor(server, name, reservation) {
     room.onReconnect(() => {
       agent.reconnected++;
     });
+    room.onDrop(() => {
+      if (agent.room === room && !agent.inTransit) agent.drops++;
+    });
     room.onMessage("world", (event) => {
       if (agent.room !== room) return;
       agent.metrics.packets++;
       agent.metrics.jsonBytes += Buffer.byteLength(JSON.stringify(event));
       if (event.type === "state") {
         agent.metrics[event.full ? "full" : "deltas"]++;
-        agent.metrics.ups += event.up.length;
+        agent.metrics.ups += event.up.length + (event.motion?.length ?? 0);
         agent.metrics.removals += event.left.length;
         agent.state = event;
+        if (event.full) agent.lastFull = event;
       } else if (event.type === "transfer") {
         agent.direction = null;
-        agent.transfer = sdk.consumeSeatReservation(event.seat).then((next) => {
-          listen(next);
-          void room.leave();
+        agent.offer = event;
+        agent.offers++;
+        if (holdTransfer) return;
+        agent.transfer = agent.confirmTransfer();
+        void agent.transfer.catch(() => {
+          agent.inTransit = false;
         });
-        void agent.transfer.catch(() => {});
       } else {
         agent.events.push(event);
         if (agent.events.length > 40) agent.events.shift();
@@ -206,9 +236,23 @@ export async function actor(server, name, reservation) {
           : (data?.byteLength ?? data?.size ?? 0);
       original(event);
     };
+    if (process.env.D03_COMPACT === "1")
+      room.send("world", { v: 1, type: "compact" });
   }
   listen(await sdk.consumeSeatReservation(entry.seat));
   await until(() => agent.state, "Snapshot inicial");
+  agent.confirmTransfer = async () => {
+    const previous = agent.room;
+    agent.inTransit = true;
+    try {
+      const next = await sdk.consumeSeatReservation(agent.offer.seat);
+      agent.offer = null;
+      listen(next);
+      void previous.leave();
+    } finally {
+      agent.inTransit = false;
+    }
+  };
   agent.send = (value) => {
     agent.metrics.inputCount++;
     agent.metrics.inputJsonBytes += Buffer.byteLength(JSON.stringify(value));

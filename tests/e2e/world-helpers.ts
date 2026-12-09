@@ -59,6 +59,13 @@ type Harness = {
   art: () => {
     frame: number;
     player: number;
+    remotes: {
+      x: number;
+      y: number;
+      depth: number;
+      frame: number;
+      order: number;
+    }[];
     objects: { x: number; y: number; frame: string; order: number }[];
     layers: { name: string; order: number }[];
     effects: {

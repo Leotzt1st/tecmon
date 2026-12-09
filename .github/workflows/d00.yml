@@ -10,6 +10,7 @@ on:
         feat/d02-world-movement,
         fix/d02-final-validation,
         feat/d03-authoritative-multiplayer,
+        fix/d03-final-validation,
       ]
   pull_request:
 

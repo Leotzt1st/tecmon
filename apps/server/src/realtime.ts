@@ -26,8 +26,11 @@ class TechnicalRoom extends Room {
   }
 }
 
-export function createRealtime(permitFixture?: (name: string) => boolean) {
-  const world = createWorld(permitFixture);
+export function createRealtime(
+  permitFixture?: (name: string) => boolean,
+  clockFixture?: (elapsedSeconds: number) => number,
+) {
+  const world = createWorld(permitFixture, clockFixture);
   const origins = new Set<string>();
   function allowWebOrigin(address: string) {
     const url = new URL(address);

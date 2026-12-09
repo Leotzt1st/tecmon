@@ -134,13 +134,14 @@ export class WorldConnection {
       }),
     ]).finally(() => clearTimeout(timer));
     this.room = room;
-    clearTimeout(this.deadline);
+    this.clearDeadline();
     this.transferring = false;
     Object.assign(room.reconnection, {
       minUptime: 0,
       minDelay: 300,
       maxDelay: 4000,
-      maxRetries: 32,
+      // The session deadline, not the retry counter, ends the 120 s window.
+      maxRetries: 40,
       maxEnqueuedMessages: 1,
       backoff: (attempt: number, delay: number) =>
         Math.min(3700, delay * 2 ** attempt) + Math.random() * 250,
@@ -163,17 +164,16 @@ export class WorldConnection {
       this.clearPrediction();
       this.tracks.clear();
       this.set({ status: "Reconectando", visible: 0 });
-      clearTimeout(this.deadline);
-      this.deadline = setTimeout(() => {
+      this.deadline ??= setTimeout(() => {
         if (this.room === room) {
+          this.expire();
           void room.leave();
-          this.set({ status: "Sessão expirada", visible: 0, connected: 0 });
         }
       }, reconnectSeconds * 1000);
     });
     room.onReconnect(() => {
       if (this.room !== room || this.closed) return;
-      clearTimeout(this.deadline);
+      this.clearDeadline();
       this.clearPrediction();
       this.state = undefined;
       this.set({ status: "Entrando no mapa", notice: "" });
@@ -181,13 +181,10 @@ export class WorldConnection {
     });
     room.onLeave(() => {
       if (this.room !== room || this.closed || this.transferring) return;
-      clearTimeout(this.deadline);
-      this.clearPrediction();
-      this.tracks.clear();
-      this.set({ status: "Sessão expirada", connected: 0, visible: 0 });
+      this.expire();
     });
     if (previous) void previous.leave();
-    this.send({ v: 1, type: "sync" });
+    this.send({ v: 1, type: "compact" });
     this.nextPing = 0;
   }
 
@@ -195,6 +192,25 @@ export class WorldConnection {
     this.pending = [];
     this.elapsed = 0;
     this.renderPosition = undefined;
+  }
+
+  private expire() {
+    this.clearDeadline();
+    this.room = undefined;
+    this.state = undefined;
+    this.clearPrediction();
+    this.tracks.clear();
+    this.set({
+      status: "Sessão expirada",
+      connected: 0,
+      visible: 0,
+      messages: [],
+    });
+  }
+
+  private clearDeadline() {
+    clearTimeout(this.deadline);
+    this.deadline = undefined;
   }
 
   private send(command: WorldCommand) {
@@ -219,7 +235,8 @@ export class WorldConnection {
           !Number.isFinite(event.self.x) ||
           !Number.isFinite(event.self.y) ||
           !Array.isArray(event.up) ||
-          event.up.length >= roomCapacity ||
+          (event.motion !== undefined && !Array.isArray(event.motion)) ||
+          event.up.length + (event.motion?.length ?? 0) >= roomCapacity ||
           !Array.isArray(event.left) ||
           (this.expectedMap && event.map !== this.expectedMap) ||
           (this.state &&
@@ -227,7 +244,10 @@ export class WorldConnection {
         )
           return;
         const now = performance.now();
-        if (!event.full && (!this.state || event.rev !== this.state.rev + 1)) {
+        if (
+          (!event.full && (!this.state || event.rev !== this.state.rev + 1)) ||
+          event.motion?.some((item) => event.full || !this.tracks.has(item.id))
+        ) {
           if (now >= this.nextSync) {
             this.nextSync = now + 600;
             this.send({ v: 1, type: "sync" });
@@ -247,6 +267,12 @@ export class WorldConnection {
           if (series.length === 4) series.shift();
           series.push({ at: now, value: peer });
           this.tracks.set(peer.id, series);
+        }
+        for (const motion of event.motion ?? []) {
+          const series = this.tracks.get(motion.id)!;
+          const value = { ...series.at(-1)!.value, ...motion };
+          if (series.length === 4) series.shift();
+          series.push({ at: now, value });
         }
         this.state = event;
         this.receivedAt = now;
@@ -391,7 +417,7 @@ export class WorldConnection {
   close() {
     this.closed = true;
     this.abort.abort();
-    clearTimeout(this.deadline);
+    this.clearDeadline();
     const active = this.room;
     this.room = undefined;
     this.tracks.clear();

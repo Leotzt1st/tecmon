@@ -228,6 +228,20 @@ export function makeWorldScene(options: WorldOptions) {
                 return {
                   frame: Number(player.frame.name),
                   player: order.indexOf(player),
+                  remotes: order.flatMap((entry, index) =>
+                    entry instanceof Phaser.GameObjects.Sprite &&
+                    entry.texture.key.startsWith("remote-trainer-")
+                      ? [
+                          {
+                            x: entry.x,
+                            y: entry.y,
+                            depth: entry.depth,
+                            frame: Number(entry.frame.name),
+                            order: index,
+                          },
+                        ]
+                      : [],
+                  ),
                   objects: this.display?.objects.map((item) => ({
                     x: item.x,
                     y: item.y,

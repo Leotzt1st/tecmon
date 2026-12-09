@@ -31,8 +31,10 @@ export type WorldCommand =
   | WorldInput
   | { v: 1; type: "chat"; text: string }
   | { v: 1; type: "ping"; id: number }
+  | { v: 1; type: "compact" }
   | { v: 1; type: "sync" };
 export type PublicPlayer = MovementState & Guest & { id: string };
+export type RemoteMotion = MovementState & { id: string };
 export type LocalPlayer = PublicPlayer & { ack: number; canRun: boolean };
 export type WorldState = {
   v: 1;
@@ -43,6 +45,7 @@ export type WorldState = {
   full: boolean;
   self: LocalPlayer;
   up: PublicPlayer[];
+  motion?: RemoteMotion[];
   left: string[];
   connected: number;
   minute: number;
@@ -132,6 +135,8 @@ export function parseWorldCommand(raw: unknown): WorldCommand | WorldFailure {
     };
   if (v.type === "sync" && keys(v, ["v", "type"]))
     return { v: 1, type: "sync" };
+  if (v.type === "compact" && keys(v, ["v", "type"]))
+    return { v: 1, type: "compact" };
   if (
     v.type === "ping" &&
     keys(v, ["v", "type", "id"]) &&

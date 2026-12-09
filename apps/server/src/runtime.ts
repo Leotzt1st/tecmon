@@ -7,10 +7,11 @@ export async function startServer(
   config = serverConfig(),
   logger = false,
   permitFixture?: (name: string) => boolean,
+  clockFixture?: (elapsedSeconds: number) => number,
 ) {
   let ready = false;
   let cleanup: Promise<void> | undefined;
-  const realtime = createRealtime(permitFixture);
+  const realtime = createRealtime(permitFixture, clockFixture);
   const app = createApp(() => ready, logger);
   app.post("/api/v1/world/guest", async (request, reply) => {
     if (request.headers.origin && !realtime.origins.has(request.headers.origin))

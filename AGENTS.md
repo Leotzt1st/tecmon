@@ -1,8 +1,8 @@
 # TECMON
 
-A D00 prepara engenharia local no Windows com orçamento adicional de R$ 0. A próxima etapa exige autorização expressa do proprietário.
+A D01 prepara a fundação funcional local no Windows com orçamento adicional de R$ 0. A D02 e o merge da D01 exigem autorização expressa do proprietário.
 
-Consulte o inventário local em `docs/d00` e os originais em `docs/official`. A precedência é autorização expressa mais recente, DEC-001, especificações técnicas revisadas, GDD-002 e documentação anterior. Registre conflitos e peça decisão se afetarem gameplay, escopo ou autorização. Preserve as regras aprovadas conforme o registro local de rastreabilidade.
+Consulte os inventários locais em `docs/d00` e `docs/d01` e os originais em `docs/official`. A precedência é decisão expressa mais recente, prompt D01, DEC-001, especificações revisadas, GDD-002, ADRs aprovados e evidências D00, e documentação anterior. Registre conflitos e peça decisão se afetarem gameplay, escopo ou autorização.
 
 O cliente React/Phaser usa Vite. O servidor autoritativo planejado é um monólito modular TypeScript com Fastify e Colyseus. PostgreSQL é local na D00. Preserve TypeScript strict, dependências fixadas, validação de entradas e isolamento de domínio, transporte e dados.
 

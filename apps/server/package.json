@@ -7,6 +7,7 @@
     "@colyseus/core": "0.18.30",
     "@colyseus/schema": "5.0.52",
     "@colyseus/ws-transport": "0.18.5",
+    "@tecmon/protocol": "workspace:*",
     "@tecmon/validation": "workspace:*",
     "fastify": "5.12.8"
   }

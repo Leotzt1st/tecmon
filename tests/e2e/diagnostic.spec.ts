@@ -26,7 +26,7 @@ test("React, Phaser Canvas, geometria, resize e encerramento", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 760, height: 540 });
-  await page.goto(endpoint);
+  await page.goto(endpoint + "/d00.html");
   await expect(
     page.getByRole("heading", { name: "Diagnóstico TECMON D00" }),
   ).toBeVisible();

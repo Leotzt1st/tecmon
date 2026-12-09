@@ -6,4 +6,6 @@ allowBuilds:
   msgpackr-extract: false
 
 minimumReleaseAgeStrict: true
+patchedDependencies:
+  phaser@4.2.1: patches/phaser@4.2.1.patch
 strictPeerDependencies: true

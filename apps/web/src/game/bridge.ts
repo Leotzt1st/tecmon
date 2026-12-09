@@ -1,0 +1,13 @@
+export type Renderer = "WebGL" | "Canvas";
+export type RendererPreference = "auto" | "canvas";
+export type EngineState =
+  | { phase: "loading"; progress?: number }
+  | { phase: "ready"; renderer: Renderer; fallback: boolean }
+  | { phase: "error"; reason: "context" | "initialization" | "asset" };
+export type GameOptions = {
+  host: HTMLElement;
+  preference: RendererPreference;
+  reducedMotion: boolean;
+  signal: AbortSignal;
+  update: (state: EngineState) => void;
+};

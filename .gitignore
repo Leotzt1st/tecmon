@@ -20,3 +20,5 @@ docs/official/*
 docs/d00/*
 !docs/d00/README.md
 docs/adr/d00/
+docs/adr/d01/
+docs/d01/

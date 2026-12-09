@@ -1,4 +1,6 @@
 pnpm-lock.yaml
 .local/
 docs/d00/
+docs/d01/
+docs/adr/d01/
 docs/official/

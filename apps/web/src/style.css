@@ -1,0 +1,342 @@
+@font-face {
+  font-family: Tecmon System;
+  src: local("Bahnschrift");
+  font-display: swap;
+}
+:root {
+  color-scheme: dark;
+  --night: #101d2b;
+  --blue: #142438;
+  --forest: #376b58;
+  --teal: #67d5c4;
+  --gold: #d6b46a;
+  --cream: #f0ead8;
+  --quiet: #b5c3c1;
+  --line: #526e66;
+  background: var(--night);
+  color: var(--cream);
+  font:
+    1rem/1.5 Tecmon System,
+    Verdana,
+    sans-serif;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+button,
+select {
+  font: inherit;
+}
+button:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 3px solid var(--teal);
+  outline-offset: 4px;
+}
+.shell {
+  width: min(1320px, 100%);
+  min-height: 100svh;
+  padding: 0 clamp(16px, 4vw, 60px);
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+}
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 76px;
+  border-bottom: 1px solid var(--line);
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 750;
+  font-size: 1.25rem;
+}
+.sigil {
+  width: 18px;
+  height: 18px;
+  background: var(--teal);
+  clip-path: polygon(
+    33% 0,
+    67% 0,
+    67% 33%,
+    100% 33%,
+    100% 67%,
+    67% 67%,
+    67% 100%,
+    33% 100%,
+    33% 67%,
+    0 67%,
+    0 33%,
+    33% 33%
+  );
+}
+.version {
+  color: var(--gold);
+  font-size: 0.85rem;
+  text-align: right;
+}
+.version span {
+  color: var(--quiet);
+  margin-inline-start: 8px;
+  white-space: nowrap;
+}
+main {
+  flex: 1;
+  padding-top: 24px;
+}
+.hero {
+  isolation: isolate;
+  position: relative;
+  min-height: clamp(410px, 66vh, 700px);
+  display: flex;
+  align-items: flex-end;
+  border: 1px solid var(--line);
+  background: #244448 url("/art/foundation.png") center 52% / cover;
+  image-rendering: pixelated;
+}
+.hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    linear-gradient(90deg, #0b1526ed 0%, #0b152699 36%, transparent 75%),
+    linear-gradient(0deg, #0b1526e8, transparent 68%);
+}
+.hero-copy {
+  padding: clamp(24px, 6vw, 88px);
+}
+h1,
+h2,
+p {
+  margin: 0;
+}
+h1 {
+  font-size: clamp(3.35rem, 11vw, 9.2rem);
+  font-weight: 950;
+  line-height: 0.95;
+  letter-spacing: -0.055em;
+  text-shadow:
+    4px 5px 0 #223b40,
+    7px 8px 0 #0b1526;
+}
+.hero p {
+  margin-block: 18px 28px;
+  color: var(--cream);
+  font-size: clamp(0.95rem, 2vw, 1.3rem);
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.button {
+  border: 1px solid var(--line);
+  padding: 9px 16px;
+  min-height: 44px;
+  cursor: pointer;
+  color: var(--cream);
+  font-weight: 650;
+}
+.button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.button:active:not(:disabled) {
+  transform: translateY(2px);
+}
+.button.primary {
+  background: var(--gold);
+  border-color: #f0dba1;
+  color: var(--night);
+  box-shadow: 0 3px #8b754b;
+}
+.primary span {
+  margin-inline-end: 6px;
+  font-size: 0.75em;
+}
+.button.primary:hover {
+  background: #f0dba1;
+}
+.secondary {
+  background: #142438ef;
+}
+.secondary:hover,
+.quiet:hover:not(:disabled) {
+  background: #29495a;
+}
+.quiet {
+  background: transparent;
+}
+.panel {
+  background: var(--blue);
+  border: 1px solid var(--line);
+}
+.connection {
+  margin-top: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 16px;
+  gap: 12px;
+}
+.connection-message {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.indicator {
+  width: 10px;
+  height: 10px;
+  background: var(--gold);
+  flex: none;
+}
+.indicator[data-state="available"] {
+  background: var(--teal);
+}
+.indicator[data-state="error"],
+.indicator[data-state="incompatible"] {
+  background: #efa88b;
+}
+footer {
+  font-size: 0.8rem;
+  color: var(--quiet);
+  padding: 15px 0;
+}
+dialog {
+  width: min(440px, calc(100% - 32px));
+  padding: 26px;
+  color: var(--cream);
+}
+dialog::backdrop {
+  background: #091422dc;
+}
+dialog p,
+dialog .control {
+  margin-top: 12px;
+}
+dialog > button {
+  margin-top: 20px;
+}
+.control {
+  display: block;
+}
+.control select {
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+  min-height: 44px;
+  color: var(--cream);
+  background: var(--night);
+  border: 1px solid var(--line);
+  padding-inline: 8px;
+}
+input[type="checkbox"] {
+  accent-color: var(--teal);
+}
+.graphics {
+  padding: clamp(14px, 3vw, 28px);
+}
+.graphics-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.graphics-header p {
+  color: var(--quiet);
+}
+.display {
+  container-type: inline-size;
+  display: grid;
+  place-items: center;
+  background: #0b1526;
+  min-height: 220px;
+}
+.canvas-host {
+  width: min(100%, 480px);
+  aspect-ratio: 3 / 2;
+}
+@container (min-width: 960px) {
+  .canvas-host {
+    width: 960px;
+  }
+}
+.canvas-host canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  image-rendering: pixelated;
+}
+.feedback {
+  text-align: center;
+  padding: 24px;
+}
+.feedback button,
+.feedback progress {
+  margin-top: 12px;
+}
+progress {
+  width: min(180px, 100%);
+  accent-color: var(--teal);
+}
+@media (max-width: 510px) {
+  .top {
+    min-height: 58px;
+  }
+  .version span {
+    display: block;
+    margin: 0;
+  }
+  main {
+    padding-top: 16px;
+  }
+  .hero {
+    min-height: 450px;
+    background-position: 63% center;
+  }
+  .hero::before {
+    background: linear-gradient(
+      0deg,
+      #0b1526fb 5%,
+      #0b1526b8 40%,
+      transparent 85%
+    );
+  }
+  .hero-copy {
+    width: 100%;
+  }
+  .actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .actions .primary {
+    grid-column: span 2;
+  }
+  .connection {
+    flex-wrap: wrap;
+  }
+  .graphics-header {
+    flex-wrap: wrap;
+  }
+}
+[data-reduced="false"] .button {
+  transition: background-color 140ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+  }
+}

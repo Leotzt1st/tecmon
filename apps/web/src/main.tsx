@@ -1,0 +1,323 @@
+import { StrictMode, useEffect, useRef, useState, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { projectVersion } from "@tecmon/protocol";
+import { checkStatus, type Connection } from "./status.js";
+import type {
+  EngineState,
+  Renderer,
+  RendererPreference,
+} from "./game/bridge.js";
+import "./style.css";
+
+const labels: Record<Connection, string> = {
+  unchecked: "Servidor ainda não consultado",
+  connecting: "Consultando servidor local",
+  available: "Servidor local disponível",
+  unavailable: "Servidor local indisponível",
+  incompatible: "Protocolo do servidor incompatível",
+  error: "Falha na comunicação com o servidor",
+};
+
+function Dialog({
+  title,
+  children,
+  close,
+}: {
+  title: string;
+  children: ReactNode;
+  close: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby="dialog-title"
+      onCancel={close}
+      className="panel"
+    >
+      <h2 id="dialog-title">{title}</h2>
+      {children}
+      <button className="button secondary" onClick={close} autoFocus>
+        Fechar
+      </button>
+    </dialog>
+  );
+}
+
+function Graphics({
+  preference,
+  reduced,
+  reportRenderer,
+  back,
+}: {
+  preference: RendererPreference;
+  reduced: boolean;
+  reportRenderer: (renderer: Renderer) => void;
+  back: () => void;
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  const [state, setState] = useState<EngineState>({ phase: "loading" });
+  const [attempt, retry] = useState(0);
+
+  useEffect(() => {
+    const parent = host.current;
+    if (!parent) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setState({ phase: "loading" });
+    void import("./game/bootstrap.js")
+      .then(({ bootGame }) =>
+        signal.aborted
+          ? undefined
+          : bootGame({
+              host: parent,
+              preference,
+              reducedMotion: reduced,
+              signal,
+              update: (next) => {
+                if (signal.aborted) return;
+                setState(next);
+                if (next.phase === "ready") reportRenderer(next.renderer);
+              },
+            }),
+      )
+      .catch(() => {
+        if (!signal.aborted)
+          setState({ phase: "error", reason: "initialization" });
+      });
+    return () => controller.abort();
+  }, [attempt, preference, reduced, reportRenderer]);
+
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    heading.current?.focus();
+  }, []);
+
+  return (
+    <section className="graphics panel" aria-labelledby="graphics-title">
+      <header className="graphics-header">
+        <div>
+          <h2 id="graphics-title" ref={heading} tabIndex={-1}>
+            Cena técnica
+          </h2>
+          {state.phase === "ready" && (
+            <p role="status">
+              Renderizador: <strong>{state.renderer}</strong>
+              {state.fallback ? " (fallback)" : ""}
+            </p>
+          )}
+        </div>
+        <button className="button secondary" onClick={back}>
+          Voltar ao menu
+        </button>
+      </header>
+      <div className="display">
+        <div
+          className="canvas-host"
+          ref={host}
+          hidden={state.phase !== "ready"}
+          data-testid="canvas-host"
+        />
+        {state.phase === "loading" && (
+          <div className="feedback">
+            <p role="status">Carregando cena técnica…</p>
+            <progress
+              aria-label="Carregamento da cena"
+              max={1}
+              value={state.progress}
+            />
+          </div>
+        )}
+        {state.phase === "error" && (
+          <div className="feedback">
+            <p role="alert">
+              {state.reason === "context"
+                ? "O contexto WebGL foi perdido."
+                : state.reason === "asset"
+                  ? "A arte da cena não foi carregada."
+                  : "A cena gráfica não pôde ser iniciada."}
+            </p>
+            <button
+              className="button primary"
+              onClick={() => retry((value) => value + 1)}
+            >
+              Tentar novamente
+            </button>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function App() {
+  const [screen, setScreen] = useState<"home" | "graphics">("home");
+  const [dialog, setDialog] = useState<"settings" | "about">();
+  const [preference, setPreference] = useState<RendererPreference>("auto");
+  const [reduced, setReduced] = useState(
+    () => matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
+  const [lastRenderer, setRenderer] = useState<Renderer>();
+  const [connection, setConnection] = useState<Connection>("unchecked");
+  const [request, setRequest] = useState(0);
+  const start = useRef<HTMLButtonElement>(null);
+  const dialogTrigger = useRef<HTMLButtonElement | null>(null);
+  const restoreFocus = useRef(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setConnection("connecting");
+    void checkStatus(controller.signal)
+      .then((next) => {
+        if (!controller.signal.aborted) setConnection(next);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setConnection("error");
+      });
+    return () => controller.abort();
+  }, [request]);
+
+  useEffect(() => {
+    if (screen === "home" && restoreFocus.current) {
+      start.current?.focus();
+      restoreFocus.current = false;
+    }
+  }, [screen]);
+
+  function closeDialog() {
+    setDialog(undefined);
+    requestAnimationFrame(() => dialogTrigger.current?.focus());
+  }
+
+  return (
+    <div className="shell" data-reduced={reduced}>
+      <header className="top">
+        <div className="brand">
+          <span aria-hidden="true" className="sigil" /> Tecmon
+        </div>
+        <span className="version">
+          Pré-alpha D01 <span>{projectVersion}</span>
+        </span>
+      </header>
+      <main>
+        {screen === "home" ? (
+          <section className="hero" aria-labelledby="game-title">
+            <div className="hero-copy">
+              <h1 id="game-title">TECMON</h1>
+              <p>Sua jornada. Sua facção. Sua lenda.</p>
+              <div className="actions">
+                <button
+                  className="button primary"
+                  ref={start}
+                  onClick={() => setScreen("graphics")}
+                >
+                  {" "}
+                  <span aria-hidden="true">▶</span> Iniciar
+                </button>
+                <button
+                  className="button secondary"
+                  onClick={(event) => {
+                    dialogTrigger.current = event.currentTarget;
+                    setDialog("settings");
+                  }}
+                >
+                  Configurações
+                </button>
+                <button
+                  className="button secondary"
+                  onClick={(event) => {
+                    dialogTrigger.current = event.currentTarget;
+                    setDialog("about");
+                  }}
+                >
+                  Créditos
+                </button>
+              </div>
+            </div>
+          </section>
+        ) : (
+          <Graphics
+            preference={preference}
+            reduced={reduced}
+            reportRenderer={setRenderer}
+            back={() => {
+              restoreFocus.current = true;
+              setScreen("home");
+            }}
+          />
+        )}
+        <section className="connection panel" aria-label="Conexão local">
+          <div className="connection-message">
+            <span
+              aria-hidden="true"
+              className="indicator"
+              data-state={connection}
+            />
+            <span role="status">{labels[connection]}</span>
+          </div>
+          <button
+            className="button quiet"
+            disabled={connection === "connecting"}
+            onClick={() => setRequest((value) => value + 1)}
+          >
+            Verificar conexão
+          </button>
+        </section>
+      </main>
+      <footer>© Tecmon. Direitos reservados.</footer>
+
+      {dialog === "settings" && (
+        <Dialog title="Configurações" close={closeDialog}>
+          <label className="control">
+            <input
+              type="checkbox"
+              checked={reduced}
+              onChange={(event) => setReduced(event.currentTarget.checked)}
+            />{" "}
+            Reduzir animações
+          </label>
+          <label className="control">
+            Renderizador
+            <select
+              value={preference}
+              onChange={(event) =>
+                setPreference(
+                  event.currentTarget.value === "canvas" ? "canvas" : "auto",
+                )
+              }
+            >
+              <option value="auto">Automático (WebGL prioritário)</option>
+              <option value="canvas">Canvas (diagnóstico)</option>
+            </select>
+          </label>
+          <p>Último renderizador: {lastRenderer ?? "Ainda não inicializado"}</p>
+        </Dialog>
+      )}
+      {dialog === "about" && (
+        <Dialog title="Créditos" close={closeDialog}>
+          <p>
+            <strong>Tecmon</strong> · Pré-alpha D01
+          </p>
+          <p>Direitos reservados. Arte original desta versão.</p>
+          <p>
+            React, Phaser, Vite, Fastify e Colyseus conservam suas licenças de
+            terceiros.
+          </p>
+        </Dialog>
+      )}
+    </div>
+  );
+}
+
+const root = document.getElementById("root");
+if (!root) throw new Error("Contêiner da aplicação ausente.");
+createRoot(root).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);

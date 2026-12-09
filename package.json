@@ -14,8 +14,12 @@
     "test:smoke": "vitest run tests/smoke",
     "test:e2e": "playwright test",
     "test:db": "pwsh -NoProfile -File scripts/test-postgres.ps1",
-    "build": "pnpm --filter @tecmon/web build && tsc -p apps/server/tsconfig.build.json",
-    "audit": "pnpm audit --audit-level moderate"
+    "build": "pnpm --filter @tecmon/web build && pnpm build:server",
+    "audit": "pnpm audit --audit-level moderate",
+    "dev": "pnpm build:server && node scripts/dev.mjs",
+    "dev:web": "pnpm --filter @tecmon/web dev",
+    "dev:server": "pnpm build:server && node apps/server/dist/main.js",
+    "build:server": "tsc -p apps/server/tsconfig.build.json"
   },
   "devDependencies": {
     "@colyseus/sdk": "0.18.10",

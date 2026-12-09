@@ -1,8 +1,8 @@
-name: D00
+name: Engenharia Tecmon
 
 on:
   push:
-    branches: [main, chore/d00-bootstrap]
+    branches: [main, chore/d00-bootstrap, feat/d01-functional-foundation]
   pull_request:
 
 permissions:

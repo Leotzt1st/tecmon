@@ -4,6 +4,8 @@
   "type": "module",
   "exports": {
     "./map": "./src/map.ts",
-    "./motion": "./src/motion.ts"
+    "./motion": "./src/motion.ts",
+    "./appearance": "./src/appearance.ts",
+    "./realtime": "./src/realtime.ts"
   }
 }

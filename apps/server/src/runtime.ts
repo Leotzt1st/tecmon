@@ -3,11 +3,30 @@ import { createApp } from "./app.js";
 import { loopback, serverConfig } from "./config.js";
 import { createRealtime } from "./realtime.js";
 
-export async function startServer(config = serverConfig(), logger = false) {
+export async function startServer(
+  config = serverConfig(),
+  logger = false,
+  permitFixture?: (name: string) => boolean,
+) {
   let ready = false;
   let cleanup: Promise<void> | undefined;
+  const realtime = createRealtime(permitFixture);
   const app = createApp(() => ready, logger);
-  const realtime = createRealtime();
+  app.post("/api/v1/world/guest", async (request, reply) => {
+    if (request.headers.origin && !realtime.origins.has(request.headers.origin))
+      return reply.code(403).send({ code: "UNAVAILABLE" });
+    if (!ready) return reply.code(503).send({ code: "UNAVAILABLE" });
+    const outcome = await realtime.world.join(request.body);
+    if ("code" in outcome)
+      reply.code(
+        outcome.code === "FULL" ||
+          outcome.code === "NAME_TAKEN" ||
+          outcome.code === "VERSION"
+          ? 409
+          : 400,
+      );
+    return outcome;
+  });
   function close() {
     ready = false;
     return (cleanup ??= (async () => {
@@ -23,8 +42,16 @@ export async function startServer(config = serverConfig(), logger = false) {
     await realtime.server.listen(config.realtimePort, loopback);
     const address = realtime.transport.server?.address() as AddressInfo | null;
     if (!address) throw new Error("Transporte técnico indisponível.");
+    await realtime.world.start();
     ready = true;
-    return { app, http, realtime: `http://${loopback}:${address.port}`, close };
+    return {
+      app,
+      http,
+      realtime: `http://${loopback}:${address.port}`,
+      close,
+      allowWebOrigin: realtime.allowWebOrigin,
+      world: realtime.world.diagnostics,
+    };
   } catch (error) {
     await close();
     throw error;

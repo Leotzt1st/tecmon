@@ -1,5 +1,13 @@
 # TECMON
 
+## Multiplayer local D03
+
+Use `pnpm.cmd dev`, abra o endereço Vite em `127.0.0.1` e selecione **Iniciar**. Escolha um nome temporário e personalize o treinador. Abra outras janelas no mesmo computador com nomes diferentes para jogar juntos. Há até 25 vagas por mapa. Chat e sessão são temporários. A opção **Exploração local de diagnóstico** mantém o recorte D02.
+
+O servidor usa o WebSocket local por meio do proxy Vite. O servidor confirma posição, colisão, portais e horário. Durante a reconexão a vaga fica reservada por até 120 segundos. Uma saída voluntária libera a vaga imediatamente.
+
+Ao executar servidor e Vite separadamente, use a mesma `TECMON_REALTIME_PORT` fixa nos dois processos. Se mudar `TECMON_WEB_PORT`, informe o mesmo valor ao servidor para autorizar a origem local.
+
 Exploração local D02 de um jogo para navegador. Crie um treinador e explore a Vila de Alvorada, duas rotas e três interiores. O menu também oferece o diagnóstico gráfico da D01.
 
 ## Executar no Windows

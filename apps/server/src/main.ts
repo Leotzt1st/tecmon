@@ -1,7 +1,11 @@
 import { startServer } from "./runtime.js";
+import { localPort, loopback } from "./config.js";
 
 try {
   const server = await startServer(undefined, true);
+  server.allowWebOrigin(
+    `http://${loopback}:${localPort(process.env.TECMON_WEB_PORT, 5173, "TECMON_WEB_PORT")}`,
+  );
   console.log(`TECMON HTTP ${server.http} | WS ${server.realtime}`);
   async function close() {
     try {

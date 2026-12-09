@@ -1,8 +1,8 @@
 # TECMON
 
-A D02 entrega exploração local no Windows com orçamento adicional de R$ 0. A D03 e o merge da D02 exigem autorização expressa do proprietário.
+A D03 entrega multiplayer local no Windows com orçamento adicional de R$ 0. O merge da D03 e o início da D04 exigem autorização expressa do proprietário.
 
-Consulte os inventários locais em `docs/d00`, `docs/d01` e `docs/d02` e os originais em `docs/official`. A precedência é decisão expressa mais recente, prompt D02, DEC-001, especificações revisadas, GDD-002, ADRs aprovados, entregas anteriores e documentação anterior. Registre conflitos e peça decisão se afetarem gameplay, escopo ou autorização.
+Consulte os inventários locais em `docs/d00`, `docs/d01`, `docs/d02`, `docs/d02-final` e `docs/d03` e os originais em `docs/official`. A precedência é decisão expressa mais recente, prompt da etapa autorizada, DEC-001, especificações revisadas, GDD-002, ADRs aprovados, entregas anteriores e documentação anterior. Registre conflitos e peça decisão se afetarem gameplay, escopo ou autorização.
 
 O cliente React/Phaser usa Vite. O servidor autoritativo planejado é um monólito modular TypeScript com Fastify e Colyseus. PostgreSQL é local na D00. Preserve TypeScript strict, dependências fixadas, validação de entradas e isolamento de domínio, transporte e dados.
 

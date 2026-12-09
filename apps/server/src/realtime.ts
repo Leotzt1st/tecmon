@@ -6,6 +6,7 @@ import {
   protocolError,
   technicalRoom,
 } from "@tecmon/protocol";
+import { createWorld } from "./world.js";
 
 class TechnicalRoom extends Room {
   maxClients = 1;
@@ -25,14 +26,28 @@ class TechnicalRoom extends Room {
   }
 }
 
-export function createRealtime() {
+export function createRealtime(permitFixture?: (name: string) => boolean) {
+  const world = createWorld(permitFixture);
+  const origins = new Set<string>();
+  function allowWebOrigin(address: string) {
+    const url = new URL(address);
+    if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port)
+      throw new Error("Origem do cliente deve ser loopback.");
+    origins.add(url.origin);
+  }
   const transport = new WebSocketTransport({
     maxPayload: 2048,
     perMessageDeflate: false,
-    beforeUpgrade: (request) =>
-      request.headers.has("origin")
-        ? new Response(null, { status: 403 })
-        : undefined,
+    beforeUpgrade: (request) => {
+      const origin = request.headers.get("origin");
+      if (!origin) return;
+      const room = new URL(request.url).pathname.split("/").at(-1);
+      if (
+        !origins.has(origin) ||
+        ![...world.rooms.values()].some((item) => item.roomId === room)
+      )
+        return new Response(null, { status: 403 });
+    },
   });
   const server = new Server({
     transport,
@@ -41,5 +56,6 @@ export function createRealtime() {
     auth: false,
   });
   server.define(technicalRoom, TechnicalRoom);
-  return { server, transport };
+  server.define(world.roomName, world.WorldRoom);
+  return { server, transport, world, origins, allowWebOrigin };
 }

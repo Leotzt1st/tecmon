@@ -9,6 +9,7 @@
     "@colyseus/ws-transport": "0.18.5",
     "@tecmon/protocol": "workspace:*",
     "@tecmon/validation": "workspace:*",
+    "@tecmon/world-engine": "workspace:*",
     "fastify": "5.12.8"
   }
 }

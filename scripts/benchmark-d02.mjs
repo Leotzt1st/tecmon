@@ -145,7 +145,7 @@ try {
     );
   }
   const navigate = performance.now();
-  await page.goto(url);
+  await page.goto(url + "/?diagnostico=d02");
   await page.getByRole("heading", { name: "TECMON", exact: true }).waitFor();
   report.firstMenuMs = performance.now() - navigate;
   report.menuResources = await page.evaluate(() =>

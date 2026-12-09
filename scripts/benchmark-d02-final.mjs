@@ -98,7 +98,7 @@ try {
             await cdp.send("Performance.enable");
             sample.blank = await processes();
             const started = performance.now();
-            await page.goto(url);
+            await page.goto(url + "/?diagnostico=d02");
             await page
               .getByRole("heading", { name: "TECMON", exact: true })
               .waitFor();

@@ -26,6 +26,7 @@ export const createSession = (): WorldSession => ({
 });
 
 export type WorldControls = {
+  clearInput: () => void;
   setProfile: (profile: GraphicsProfile) => void;
   press: (id: string, direction: Direction) => void;
   run: (id: string) => void;

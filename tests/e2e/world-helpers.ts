@@ -19,7 +19,9 @@ export async function serveWorld() {
   });
   await web.listen();
   const url =
-    "http://127.0.0.1:" + (web.httpServer?.address() as AddressInfo).port;
+    "http://127.0.0.1:" +
+    (web.httpServer?.address() as AddressInfo).port +
+    "/?diagnostico=d02";
   return {
     url,
     backend,
@@ -31,6 +33,9 @@ export async function serveWorld() {
 }
 
 export type HarnessSample = {
+  remoteSprites?: number;
+  remoteTextures?: number;
+  networkAck?: number;
   timers?: number;
   appearance?: Record<string, number>;
   scenes: number;

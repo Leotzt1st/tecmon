@@ -12,6 +12,7 @@ export type GameOptions = {
   update: (state: EngineState) => void;
   world?: {
     appearance: Appearance;
+    network?: WorldConnection;
     profile: GraphicsProfile;
     session: WorldSession;
     observe: (state: WorldHud) => void;
@@ -21,4 +22,5 @@ export type GameOptions = {
 };
 import type { Appearance } from "./world/appearance.js";
 import type { GraphicsProfile } from "./graphics-profile.js";
+import type { WorldConnection } from "./world/network.js";
 import type { WorldControls, WorldHud, WorldSession } from "./world/session.js";

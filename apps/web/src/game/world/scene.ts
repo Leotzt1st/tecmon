@@ -6,6 +6,7 @@ import {
   onPortal,
   startingMap,
   type MapDefinition,
+  type MapId,
   type PortalDefinition,
   type SpawnPoint,
 } from "@tecmon/world-engine/map";
@@ -20,6 +21,8 @@ import {
 import { trainerSheet, type Appearance } from "./appearance.js";
 import { loadWorldMap, type WorldMapAsset } from "./catalog.js";
 import { bindWorldInput } from "./input.js";
+import type { WorldConnection } from "./network.js";
+import { RemotePlayers } from "./remote-players.js";
 import type { GraphicsProfile } from "../graphics-profile.js";
 import type { WorldControls, WorldHud, WorldSession } from "./session.js";
 
@@ -27,6 +30,7 @@ export const worldAtlasKey = "world-atlas";
 type WorldOptions = {
   asset: WorldMapAsset;
   appearance: Appearance;
+  network?: WorldConnection;
   profile: GraphicsProfile;
   session: WorldSession;
   signal: AbortSignal;
@@ -69,7 +73,12 @@ export const worldDiagnostics = {
 };
 
 const closedWorldHarness = {
-  sample: () => ({ ...worldDiagnostics, timers: 0 }),
+  sample: () => ({
+    ...worldDiagnostics,
+    timers: 0,
+    remoteSprites: 0,
+    remoteTextures: 0,
+  }),
 };
 
 export function makeWorldScene(options: WorldOptions) {
@@ -95,6 +104,9 @@ export function makeWorldScene(options: WorldOptions) {
     private elapsed = 0;
     private profile = options.profile;
     private ambientElapsed = 0;
+    private remotes?: RemotePlayers;
+    private pendingMap?: MapId;
+    private retryMapAt = 0;
     private mapCache = new Map<string, WorldMapAsset>();
     private transition?: Phaser.Time.TimerEvent;
     private deadline?: Phaser.Time.TimerEvent;
@@ -162,6 +174,7 @@ export function makeWorldScene(options: WorldOptions) {
         this.mapCache.set(startingMap, options.asset);
         worldDiagnostics.caches = this.mapCache.size;
         this.swap(options.asset, start);
+        if (options.network) this.remotes = new RemotePlayers(this);
         bindWorldInput(
           this.keys,
           options.signal,
@@ -170,6 +183,7 @@ export function makeWorldScene(options: WorldOptions) {
         );
         worldDiagnostics.controls++;
         options.controls({
+          clearInput: () => this.keys.clear(),
           setProfile: (next) => {
             if (next === this.profile) return;
             this.profile = next;
@@ -244,6 +258,8 @@ export function makeWorldScene(options: WorldOptions) {
               },
               sample: () => ({
                 ...worldDiagnostics,
+                ...this.remotes?.counts(),
+                networkAck: options.network?.state?.self.ack,
                 timers: Number(!!this.transition) + Number(!!this.deadline),
                 appearance: { ...options.appearance },
                 position: { ...this.position },
@@ -484,11 +500,31 @@ export function makeWorldScene(options: WorldOptions) {
       if (!map || this.stopped) return;
       worldDiagnostics.frames++;
       const seconds = Math.min(delta / 1000, 0.05);
-      if (!this.paused && !document.hidden) {
+      if (options.network) {
+        const network = options.network;
+        const state = network.state;
+        if (state && state.map !== map.id) this.loadNetworkMap(state.map);
+        options.session.minute = network.minute() ?? options.session.minute;
+        options.session.permissions.canRun = state?.self.canRun ?? false;
+        this.elapsed += seconds;
+        const input =
+          !this.paused && !this.busy && !document.hidden
+            ? this.keys.read()
+            : { run: false };
+        const predicted = network.step(map, input, seconds);
+        if (predicted) {
+          this.position = predicted;
+          this.drawPlayer(network.rendered() ?? predicted);
+        }
+        this.remotes?.update(
+          state?.map === map.id ? network.remotePlayers() : [],
+          this.elapsed,
+        );
+      } else if (!this.paused && !document.hidden) {
         options.session.minute = clockMinute(options.session.minute, seconds);
         this.elapsed += seconds;
       }
-      if (!this.paused && !this.busy && !document.hidden) {
+      if (!options.network && !this.paused && !this.busy && !document.hidden) {
         if (!fits(map, this.position) && this.checkpoint)
           this.place(this.checkpoint);
         advanceMovement(
@@ -498,16 +534,7 @@ export function makeWorldScene(options: WorldOptions) {
           map,
           options.session.permissions,
         );
-        const { x, y, gait, facing } = this.position;
-        const frame =
-          gait === "idle"
-            ? 0
-            : (gait === "run" ? 5 : 1) +
-              (Math.floor(this.elapsed * (gait === "run" ? 12 : 8)) % 4);
-        this.player
-          .setPosition(Math.round(x), Math.round(y))
-          .setDepth(y + 16)
-          .setFrame(directions.indexOf(facing) * 9 + frame);
+        this.drawPlayer(this.position);
         const portal = map.portals.find((target) =>
           onPortal(this.position, target),
         );
@@ -519,6 +546,57 @@ export function makeWorldScene(options: WorldOptions) {
       if (this.profile === "normal" || this.ambientElapsed >= 0.125)
         this.environment();
       this.publish();
+    }
+
+    private drawPlayer({ x, y, facing, gait }: MovementState) {
+      const frame =
+        gait === "idle"
+          ? 0
+          : (gait === "run" ? 5 : 1) +
+            (Math.floor(this.elapsed * (gait === "run" ? 12 : 8)) % 4);
+      this.player
+        .setPosition(Math.round(x), Math.round(y))
+        .setDepth(y + 16)
+        .setFrame(directions.indexOf(facing) * 9 + frame);
+    }
+
+    private rememberMap(asset: WorldMapAsset) {
+      const id = asset.definition.id;
+      this.mapCache.delete(id);
+      this.mapCache.set(id, asset);
+      if (this.mapCache.size > 2) {
+        const first = this.mapCache.keys().next().value;
+        if (first) this.mapCache.delete(first);
+      }
+      worldDiagnostics.caches = this.mapCache.size;
+      worldDiagnostics.transitions++;
+    }
+
+    private loadNetworkMap(id: MapId) {
+      if (this.pendingMap || performance.now() < this.retryMapAt) return;
+      this.pendingMap = id;
+      this.busy = true;
+      this.keys.clear();
+      const loaded = this.mapCache.get(id);
+      void (loaded ? Promise.resolve(loaded) : loadWorldMap(id))
+        .then((asset) => {
+          if (this.stopped) return;
+          const state = options.network?.state;
+          if (!state || state.map !== id) return;
+          this.swap(asset, { ...state.self, id: "server" });
+          this.rememberMap(asset);
+          if (!options.reducedMotion) this.cameras.main.fadeIn(220);
+        })
+        .catch(() => {
+          if (this.stopped) return;
+          this.notice =
+            "Mapa indisponível. A posição no servidor foi preservada.";
+          this.retryMapAt = performance.now() + 2000;
+        })
+        .finally(() => {
+          this.pendingMap = undefined;
+          if (!this.stopped) this.unlock();
+        });
     }
 
     private go(portal: PortalDefinition) {
@@ -562,14 +640,7 @@ export function makeWorldScene(options: WorldOptions) {
             if (this.stopped) return;
             try {
               this.swap(asset, spawn);
-              this.mapCache.delete(portal.target);
-              this.mapCache.set(portal.target, asset);
-              if (this.mapCache.size > 2) {
-                const first = this.mapCache.keys().next().value;
-                if (first) this.mapCache.delete(first);
-              }
-              worldDiagnostics.caches = this.mapCache.size;
-              worldDiagnostics.transitions++;
+              this.rememberMap(asset);
             } catch {
               this.notice =
                 "Mapa indisponível. Afaste-se da passagem para tentar novamente.";
@@ -647,6 +718,7 @@ export function makeWorldScene(options: WorldOptions) {
       this.deadline?.remove(false);
       this.deadline = undefined;
       this.keys.clear();
+      this.remotes?.clear();
       this.clearDisplay();
       this.mapCache.clear();
       this.textures.remove("world-trainer");

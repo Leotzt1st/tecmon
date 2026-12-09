@@ -22,9 +22,20 @@ try {
   server = await startServer(undefined, true);
   web = await createServer({
     root: fileURLToPath(new URL("../apps/web", import.meta.url)),
-    server: { port, proxy: { "/api": server.http } },
+    server: {
+      port,
+      proxy: {
+        "/api": server.http,
+        "/realtime": {
+          target: server.realtime,
+          ws: true,
+          rewrite: (path) => path.slice("/realtime".length),
+        },
+      },
+    },
   });
   await web.listen();
+  server.allowWebOrigin(`http://127.0.0.1:${web.httpServer.address().port}`);
   console.log(`TECMON HTTP ${server.http} | WS ${server.realtime}`);
   web.printUrls();
   const close = () =>

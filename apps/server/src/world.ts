@@ -1,0 +1,582 @@
+import { randomUUID, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { Room, ServerError, matchMaker, type Client } from "@colyseus/core";
+import {
+  fits,
+  isMapId,
+  mapIds,
+  onPortal,
+  startingMap,
+  validateGraph,
+  validateMap,
+  type MapId,
+  type MapDefinition,
+  type SpawnPoint,
+  type PortalDefinition,
+} from "@tecmon/world-engine/map";
+import { advanceMovement } from "@tecmon/world-engine/motion";
+import {
+  aoiEnter,
+  aoiLeave,
+  parseGuest,
+  parseWorldCommand,
+  reconnectSeconds,
+  roomCapacity,
+  worldChannel,
+  worldStep,
+  type PublicPlayer,
+  type LocalPlayer,
+  type WorldEvent,
+  type WorldFailure,
+  type WorldInput,
+} from "@tecmon/world-engine/realtime";
+
+const roomName = "tecmon_world_v1";
+const ticketMs = 8000;
+type Listing = Awaited<ReturnType<typeof matchMaker.createRoom>>;
+type Seat = Awaited<ReturnType<typeof matchMaker.reserveSeatFor>>;
+type Session = {
+  player: LocalPlayer;
+  map: MapId;
+  key: string;
+  socket?: Client;
+  pending?: string;
+  arrived?: string;
+  chatTimes: number[];
+  cooldown: number;
+  abuse: number;
+};
+type Ticket = {
+  session: Session;
+  map: MapId;
+  spawn: SpawnPoint;
+  expires: number;
+  source?: Client;
+};
+type Link = {
+  session: Session;
+  seen: Map<string, string>;
+  latest?: WorldInput;
+  accepted: number;
+  full: boolean;
+  rateAt: number;
+  received: number;
+  lastError: number;
+  lastSync: number;
+  backedUpAt?: number;
+};
+
+export function createWorld(permitFixture?: (name: string) => boolean) {
+  const definitions = mapIds.map((id) =>
+    validateMap(
+      JSON.parse(
+        readFileSync(
+          new URL("../../../game-data/maps/" + id + ".json", import.meta.url),
+          "utf8",
+        ),
+      ),
+      id,
+    ),
+  );
+  validateGraph(definitions);
+  const maps = new Map(definitions.map((map) => [map.id, map]));
+  const listings = new Map<MapId, Listing>();
+  const sessions = new Map<string, Session>();
+  const tickets = new Map<string, Ticket>();
+  const bootstrap = randomBytes(24).toString("base64url");
+  const epoch = performance.now();
+  const tickDurations = new Float64Array(1024);
+  const tickIntervals = new Float64Array(1024);
+  let measuredTicks = 0;
+  function percentiles(values: Float64Array) {
+    const sorted = values
+      .slice(0, Math.min(values.length, measuredTicks))
+      .sort();
+    const percentile = (p: number) =>
+      sorted[Math.max(0, Math.ceil(sorted.length * p) - 1)] ?? null;
+    return {
+      n: sorted.length,
+      p50: percentile(0.5),
+      p95: percentile(0.95),
+      p99: percentile(0.99),
+    };
+  }
+  const stats = {
+    ticks: 0,
+    commands: 0,
+    rejected: 0,
+    full: 0,
+    deltas: 0,
+    up: 0,
+    unfiltered: 0,
+    removed: 0,
+    bytesJson: 0,
+    chats: 0,
+    transfers: 0,
+    resumed: 0,
+    backpressure: 0,
+    maxTickGapMs: 0,
+  };
+  const count = (map: MapId) =>
+    [...sessions.values()].filter((s) => s.map === map).length +
+    [...tickets.values()].filter(
+      (t) => t.map === map && (!t.source || t.session.map !== map),
+    ).length;
+  const congested = (client: Client) =>
+    ((client.ref as { bufferedAmount?: number }).bufferedAmount ?? 0) >
+    128 * 1024;
+  const envelope = (client: Client, packet: WorldEvent) => {
+    if (!congested(client)) client.send(worldChannel, packet);
+  };
+  const error = (client: Client, code: WorldFailure) =>
+    envelope(client, { v: 1, type: "error", code });
+
+  function discard(id: string) {
+    const entry = tickets.get(id);
+    if (!entry) return;
+    tickets.delete(id);
+    if (entry.session.pending === id) entry.session.pending = undefined;
+  }
+
+  function sweep(now: number) {
+    for (const [id, t] of tickets)
+      if (t.expires <= now) {
+        discard(id);
+        if (t.source && t.session.socket === t.source)
+          error(t.source, "TRANSFER");
+      }
+  }
+
+  async function reserve(t: Ticket): Promise<Seat> {
+    const room = listings.get(t.map);
+    if (!room) throw new Error("UNAVAILABLE");
+    const id = randomBytes(24).toString("base64url");
+    tickets.set(id, t);
+    t.session.pending = id;
+    try {
+      const seat = await matchMaker.reserveSeatFor(room, { ticket: id });
+      if (!tickets.has(id)) throw new Error("TRANSFER");
+      return seat;
+    } catch (cause) {
+      discard(id);
+      throw cause;
+    }
+  }
+
+  async function join(
+    value: unknown,
+  ): Promise<{ seat: Seat } | { code: WorldFailure }> {
+    const guest = parseGuest(value);
+    if (typeof guest === "string") return { code: guest };
+    const key = guest.name.toLocaleLowerCase("pt-BR");
+    const now = performance.now();
+    sweep(now);
+    if (
+      [
+        ...sessions.values(),
+        ...[...tickets.values()].map((t) => t.session),
+      ].some((s) => s.key === key)
+    )
+      return { code: "NAME_TAKEN" };
+    if (count(startingMap) >= roomCapacity) return { code: "FULL" };
+    const spawn = maps.get(startingMap)!.spawns.find((s) => s.id === "start")!;
+    const session: Session = {
+      player: {
+        ...guest,
+        id: randomUUID(),
+        x: spawn.x,
+        y: spawn.y,
+        facing: spawn.facing,
+        gait: "idle",
+        ack: 0,
+        canRun: permitFixture?.(guest.name) ?? false,
+      },
+      map: startingMap,
+      key,
+      chatTimes: [],
+      cooldown: 0,
+      abuse: 0,
+    };
+    try {
+      return {
+        seat: await reserve({
+          session,
+          map: startingMap,
+          spawn,
+          expires: now + ticketMs,
+        }),
+      };
+    } catch {
+      return {
+        code: count(startingMap) >= roomCapacity ? "FULL" : "UNAVAILABLE",
+      };
+    }
+  }
+
+  async function transfer(
+    session: Session,
+    source: Client,
+    portal: PortalDefinition,
+    map: MapDefinition,
+  ) {
+    const spawn = maps
+      .get(portal.target)
+      ?.spawns.find((s) => s.id === portal.spawn);
+    if (!spawn || (portal.requires && !session.player.canRun))
+      return error(source, "TRANSFER");
+    if (count(portal.target) >= roomCapacity) return error(source, "FULL");
+    const player = session.player;
+    if (!onPortal(player, portal) || !fits(map, player))
+      return error(source, "TRANSFER");
+    try {
+      const seat = await reserve({
+        session,
+        map: portal.target,
+        spawn,
+        source,
+        expires: performance.now() + ticketMs,
+      });
+      if (session.socket === source)
+        envelope(source, { v: 1, type: "transfer", map: portal.target, seat });
+      else if (session.pending) discard(session.pending);
+    } catch {
+      if (session.socket === source) error(source, "TRANSFER");
+    }
+  }
+
+  class WorldRoom extends Room {
+    maxClients = roomCapacity;
+    autoDispose = false;
+    seatReservationTimeout = ticketMs / 1000;
+    private readonly links = new Map<string, Link>();
+    private map!: MapDefinition;
+    private revision = 0;
+    private lastTick = 0;
+    private tickTimer?: ReturnType<typeof setTimeout>;
+    private nextTick = 0;
+    private disposed = false;
+    onCreate(options: unknown) {
+      const o = options as { map?: unknown; bootstrap?: unknown };
+      if (o?.bootstrap !== bootstrap || !isMapId(o.map))
+        throw new ServerError(403, "PRIVATE_ROOM");
+      this.map = maps.get(o.map)!;
+      this.patchRate = null;
+      this.nextTick = performance.now() + worldStep * 1000;
+      this.scheduleTick();
+      this.onMessage(worldChannel, (client, value: unknown) =>
+        this.receive(client, value),
+      );
+      this.onMessage("*", (client) => {
+        if (this.links.has(client.sessionId)) this.reject(client, "INVALID");
+      });
+    }
+
+    onJoin(client: Client, options: unknown) {
+      const id = (options as { ticket?: unknown })?.ticket;
+      const t = typeof id === "string" ? tickets.get(id) : undefined;
+      if (
+        !t ||
+        typeof id !== "string" ||
+        t.map !== this.map.id ||
+        t.expires <= performance.now() ||
+        (t.source && t.source !== t.session.socket)
+      )
+        throw new ServerError(403, "INVALID_SEAT");
+      discard(id);
+      const s = t.session;
+      Object.assign(s.player, {
+        x: t.spawn.x,
+        y: t.spawn.y,
+        facing: t.spawn.facing,
+        gait: "idle",
+        ack: 0,
+      });
+      s.map = t.map;
+      s.arrived = undefined;
+      s.socket = client;
+      sessions.set(s.player.id, s);
+      this.links.set(client.sessionId, {
+        session: s,
+        seen: new Map(),
+        accepted: 0,
+        full: true,
+        rateAt: 0,
+        received: 0,
+        lastError: -Infinity,
+        lastSync: -Infinity,
+      });
+      if (t.source) {
+        stats.transfers++;
+        t.source.leave();
+      }
+    }
+
+    onDrop(client: Client) {
+      const link = this.links.get(client.sessionId);
+      if (!link || link.session.socket !== client) return;
+      link.session.socket = undefined;
+      link.session.player.gait = "idle";
+      link.latest = undefined;
+      if (link.session.pending) discard(link.session.pending);
+      void this.allowReconnection(client, reconnectSeconds).catch(() => {});
+    }
+
+    onReconnect(client: Client) {
+      const link = this.links.get(client.sessionId);
+      if (!link) return;
+      link.session.socket = client;
+      link.full = true;
+      link.accepted = link.session.player.ack;
+      stats.resumed++;
+    }
+
+    onLeave(client: Client) {
+      const link = this.links.get(client.sessionId);
+      this.links.delete(client.sessionId);
+      if (
+        !link ||
+        link.session.map !== this.map.id ||
+        (link.session.socket && link.session.socket !== client)
+      )
+        return;
+      if (link.session.pending) discard(link.session.pending);
+      sessions.delete(link.session.player.id);
+    }
+
+    onDispose() {
+      this.disposed = true;
+      clearTimeout(this.tickTimer);
+      this.links.clear();
+    }
+
+    private scheduleTick() {
+      if (this.disposed) return;
+      const stepMs = worldStep * 1000;
+      this.tickTimer = setTimeout(
+        () => {
+          if (this.disposed) return;
+          const now = performance.now();
+          if (now + 1 >= this.nextTick) {
+            this.tick();
+            // Correct average cadence without running catch-up ticks in a burst.
+            this.nextTick =
+              now - this.nextTick >= stepMs
+                ? now + stepMs
+                : this.nextTick + stepMs;
+          }
+          this.scheduleTick();
+        },
+        Math.max(1, this.nextTick - performance.now()),
+      );
+    }
+
+    private reject(client: Client, code: WorldFailure) {
+      stats.rejected++;
+      const link = this.links.get(client.sessionId);
+      const now = performance.now();
+      if (link && now - link.lastError >= 800) {
+        link.lastError = now;
+        error(client, code);
+      }
+    }
+
+    private receive(client: Client, raw: unknown) {
+      const link = this.links.get(client.sessionId);
+      if (
+        !link ||
+        link.session.socket !== client ||
+        link.session.map !== this.map.id
+      )
+        return;
+      const s = link.session;
+      const now = performance.now();
+      if (now - link.rateAt >= 1000) {
+        link.rateAt = now;
+        link.received = 0;
+      }
+      if (++link.received > 45) return this.reject(client, "RATE");
+      const command = parseWorldCommand(raw);
+      if (typeof command === "string") return this.reject(client, command);
+      stats.commands++;
+      switch (command.type) {
+        case "move":
+          if (
+            s.pending ||
+            command.map !== this.map.id ||
+            command.seq <= link.accepted ||
+            command.seq - link.accepted > 256
+          )
+            return this.reject(client, "INVALID");
+          link.accepted = command.seq;
+          link.latest = command;
+          return;
+        case "sync":
+          if (now - link.lastSync < 500) return this.reject(client, "RATE");
+          link.lastSync = now;
+          link.full = true;
+          return;
+        case "ping":
+          envelope(client, { v: 1, type: "pong", id: command.id });
+          return;
+        case "chat":
+          if (s.pending) return this.reject(client, "TRANSFER");
+          s.chatTimes = s.chatTimes.filter((time) => now - time < 10000);
+          if (now < s.cooldown) return this.reject(client, "COOLDOWN");
+          if (s.chatTimes.length >= 5) {
+            s.abuse = Math.min(s.abuse + 1, 4);
+            s.cooldown = now + 2000 * s.abuse;
+            return this.reject(client, "RATE");
+          }
+          if (!s.chatTimes.length) s.abuse = Math.max(0, s.abuse - 1);
+          s.chatTimes.push(now);
+          stats.chats++;
+          const message = {
+            v: 1,
+            type: "chat",
+            id: randomUUID(),
+            player: s.player.id,
+            name: s.player.name,
+            map: this.map.id,
+            at: Date.now(),
+            text: command.text,
+          } as const;
+          for (const peer of this.clients) {
+            if (this.links.get(peer.sessionId)?.session.socket === peer)
+              envelope(peer, message);
+          }
+      }
+    }
+
+    private tick() {
+      const now = performance.now();
+      const interval = this.lastTick ? now - this.lastTick : 0;
+      if (this.map.id === startingMap) sweep(now);
+      if (this.lastTick)
+        stats.maxTickGapMs = Math.max(stats.maxTickGapMs, now - this.lastTick);
+      this.lastTick = now;
+      stats.ticks++;
+      this.revision++;
+      const active = [...this.links.values()].filter(
+        (link) => link.session.map === this.map.id && link.session.socket,
+      );
+      for (const link of active) {
+        const s = link.session;
+        const p = s.player;
+        const command = link.latest;
+        link.latest = undefined;
+        if (s.pending) {
+          p.gait = "idle";
+          continue;
+        }
+        if (command) p.ack = command.seq;
+        advanceMovement(
+          p,
+          {
+            direction: command?.direction ?? undefined,
+            run: command?.run ?? false,
+          },
+          worldStep,
+          this.map,
+          { canRun: p.canRun },
+        );
+        const portal = this.map.portals.find((it) => onPortal(p, it));
+        if (portal && s.arrived !== portal.id) {
+          s.arrived = portal.id;
+          void transfer(s, s.socket!, portal, this.map);
+        } else if (!portal) s.arrived = undefined;
+      }
+      const minute = (480 + (now - epoch) / 1000) % 1440;
+      const players = active.map(
+        ({ session: { player: p } }): PublicPlayer => ({
+          id: p.id,
+          name: p.name,
+          appearance: p.appearance,
+          x: p.x,
+          y: p.y,
+          facing: p.facing,
+          gait: p.gait,
+        }),
+      );
+      for (const link of active) {
+        const self = link.session.player;
+        const socket = link.session.socket;
+        if (!socket) continue;
+        if (congested(socket)) {
+          stats.backpressure++;
+          link.full = true;
+          link.backedUpAt ??= now;
+          if (now - link.backedUpAt > 2000) socket.leave(4000, "SLOW_CLIENT");
+          continue;
+        }
+        link.backedUpAt = undefined;
+        const up: PublicPlayer[] = [];
+        const left: string[] = [];
+        const current = new Set<string>();
+        for (const peer of players) {
+          if (peer.id === self.id) continue;
+          const prior = link.seen.get(peer.id);
+          const limit = prior ? aoiLeave : aoiEnter;
+          if ((peer.x - self.x) ** 2 + (peer.y - self.y) ** 2 > limit ** 2)
+            continue;
+          const stamp = [peer.x, peer.y, peer.facing, peer.gait].join(":");
+          if (link.full || prior !== stamp) up.push(peer);
+          current.add(peer.id);
+          link.seen.set(peer.id, stamp);
+        }
+        for (const id of link.seen.keys())
+          if (!current.has(id)) {
+            left.push(id);
+            link.seen.delete(id);
+          }
+        const packet = {
+          v: 1,
+          type: "state",
+          map: this.map.id,
+          version: this.map.version,
+          rev: this.revision,
+          full: link.full,
+          self,
+          up,
+          left,
+          connected: active.length,
+          minute,
+        } as const;
+        if (link.full) stats.full++;
+        else stats.deltas++;
+        stats.up += up.length;
+        stats.removed += left.length;
+        stats.unfiltered += active.length - 1;
+        stats.bytesJson += Buffer.byteLength(JSON.stringify(packet));
+        envelope(socket, packet);
+        link.full = false;
+      }
+      if (active.length && interval > 0) {
+        const i = measuredTicks++ % tickDurations.length;
+        tickIntervals[i] = interval;
+        tickDurations[i] = performance.now() - now;
+      }
+    }
+  }
+  return {
+    WorldRoom,
+    roomName,
+    join,
+    async start() {
+      for (const map of mapIds)
+        listings.set(
+          map,
+          await matchMaker.createRoom(roomName, { map, bootstrap }),
+        );
+    },
+    rooms: listings,
+    diagnostics: () => ({
+      ...stats,
+      tickWorkMs: percentiles(tickDurations),
+      tickIntervalMs: percentiles(tickIntervals),
+      rooms: listings.size,
+      sessions: sessions.size,
+      reserved: tickets.size,
+      offline: [...sessions.values()].filter((s) => !s.socket).length,
+    }),
+  };
+}

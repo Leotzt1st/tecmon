@@ -26,6 +26,8 @@ import {
 
 const Journey = lazy(() => import("./journey.js"));
 const legacy = document.documentElement.dataset.stage === "d01";
+const localDiagnostic =
+  new URLSearchParams(location.search).get("diagnostico") === "d02";
 
 const labels: Record<Connection, string> = {
   unchecked: "Servidor ainda não consultado",
@@ -175,6 +177,7 @@ function Graphics({
 
 function App() {
   const [screen, setScreen] = useState<"home" | "graphics" | "journey">("home");
+  const [localJourney, setLocalJourney] = useState(localDiagnostic);
   const journeyMemory = useRef<JourneyMemory | undefined>(undefined);
   const [dialog, setDialog] = useState<"settings" | "about">();
   const [preference, setPreference] = useState<RendererPreference>("auto");
@@ -231,8 +234,10 @@ function App() {
           <span aria-hidden="true" className="sigil" /> Tecmon
         </div>
         <span className="version">
-          Pré-alpha {legacy ? "D01" : "D02"}{" "}
-          <span>{legacy ? projectVersion : "0.2.0-d02"}</span>
+          Pré-alpha {legacy ? "D01" : localJourney ? "D02" : "D03"}{" "}
+          <span>
+            {legacy ? projectVersion : localJourney ? "0.2.0-d02" : "0.3.0-d03"}
+          </span>
         </span>
       </header>
       <main>
@@ -245,7 +250,10 @@ function App() {
                 <button
                   className="button primary"
                   ref={start}
-                  onClick={() => setScreen(legacy ? "graphics" : "journey")}
+                  onClick={() => {
+                    setLocalJourney(localDiagnostic);
+                    setScreen(legacy ? "graphics" : "journey");
+                  }}
                 >
                   {" "}
                   <span aria-hidden="true">▶</span> Iniciar
@@ -276,6 +284,17 @@ function App() {
                     Diagnóstico gráfico
                   </button>
                 )}
+                {!legacy && !localDiagnostic && (
+                  <button
+                    className="button secondary"
+                    onClick={() => {
+                      setLocalJourney(true);
+                      setScreen("journey");
+                    }}
+                  >
+                    Exploração local de diagnóstico
+                  </button>
+                )}
               </div>
             </div>
           </section>
@@ -290,6 +309,7 @@ function App() {
           <Suspense fallback={<p role="status">Carregando personalização…</p>}>
             <Journey
               memory={journeyMemory}
+              online={!localJourney}
               preference={preference}
               reduced={reduced}
               profile={profile}

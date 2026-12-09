@@ -10,6 +10,12 @@ import {
 import { directions, type Direction } from "@tecmon/world-engine/map";
 import type { EngineState, RendererPreference } from "./game/bridge.js";
 import {
+  WorldConnection,
+  worldErrors,
+  type ConnectionView,
+} from "./game/world/network.js";
+import { NetworkPanel } from "./network-panel.js";
+import {
   GraphicsProfileSetting,
   type GraphicsProfile,
 } from "./game/graphics-profile.js";
@@ -29,6 +35,7 @@ import {
 
 export type JourneyMemory = { appearance: Appearance; session: WorldSession };
 type Props = {
+  online: boolean;
   preference: RendererPreference;
   reduced: boolean;
   profile: GraphicsProfile;
@@ -54,11 +61,18 @@ function Customization({
   initial,
   confirm,
   back,
+  online,
+  connecting,
+  connectionError,
 }: {
   initial: Appearance;
-  confirm: (appearance: Appearance) => void;
+  confirm: (appearance: Appearance, name: string) => void;
   back: () => void;
+  online: boolean;
+  connecting: boolean;
+  connectionError: string;
 }) {
+  const [name, setName] = useState("");
   const [appearance, setAppearance] = useState(() =>
     validatedAppearance(initial),
   );
@@ -79,11 +93,26 @@ function Customization({
   return (
     <section className="trainer panel" aria-labelledby="trainer-title">
       <header className="trainer-header">
-        <p>Pré-alpha D02</p>
+        <p>
+          {online ? "Multiplayer local" : "Exploração local de diagnóstico"}
+        </p>
         <h2 id="trainer-title" ref={heading} tabIndex={-1}>
           Personalize seu treinador
         </h2>
       </header>
+      {online && (
+        <label className="control">
+          Nome temporário
+          <input
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            maxLength={20}
+            autoComplete="off"
+          />
+        </label>
+      )}
+      {connecting && <p role="status">Conectando ao mundo local…</p>}
+      {connectionError && <p role="alert">{connectionError}</p>}
       <div className="trainer-layout">
         <div className="trainer-preview">
           <canvas
@@ -138,7 +167,8 @@ function Customization({
       <div className="actions trainer-actions">
         <button
           className="button primary"
-          onClick={() => confirm(validatedAppearance(appearance))}
+          disabled={connecting || (online && name.trim().length < 3)}
+          onClick={() => confirm(validatedAppearance(appearance), name)}
         >
           Confirmar aparência
         </button>
@@ -162,6 +192,8 @@ function Exploration({
   reduced,
   profile,
   changeProfile,
+  network,
+  view,
   back,
 }: {
   choice: JourneyMemory;
@@ -169,6 +201,8 @@ function Exploration({
   reduced: boolean;
   profile: GraphicsProfile;
   changeProfile: (profile: GraphicsProfile) => void;
+  network?: WorldConnection;
+  view?: ConnectionView;
   back: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -229,6 +263,7 @@ function Exploration({
           },
           world: {
             appearance: choice.appearance,
+            network,
             session: choice.session,
             profile: activeProfile.current,
             menu: openMenu,
@@ -251,7 +286,7 @@ function Exploration({
       controller.abort();
       controls.current = undefined;
     };
-  }, [choice, preference, reduced, attempt, openMenu]);
+  }, [choice, preference, reduced, attempt, openMenu, network]);
 
   function down(event: PointerEvent<HTMLButtonElement>, direction?: Direction) {
     event.preventDefault();
@@ -407,6 +442,14 @@ function Exploration({
           </div>
         </div>
       )}
+      {network && view && (
+        <NetworkPanel
+          view={view}
+          send={(text) => network.chat(text)}
+          suspend={() => controls.current?.clearInput()}
+          restore={() => heading.current?.focus()}
+        />
+      )}
       <dialog
         className="panel"
         ref={dialog}
@@ -432,6 +475,7 @@ function Exploration({
 }
 
 export default function Journey({
+  online,
   memory,
   preference,
   reduced,
@@ -441,6 +485,55 @@ export default function Journey({
 }: Props) {
   const initial = memory.current?.appearance ?? defaultAppearance;
   const [choice, choose] = useState<JourneyMemory>();
+  const [network, setNetwork] = useState<WorldConnection>();
+  const [view, setView] = useState<ConnectionView>();
+  const [connecting, setConnecting] = useState(false);
+  const [connectionError, setConnectionError] = useState("");
+  const link = useRef<WorldConnection | undefined>(undefined);
+  useEffect(() => () => link.current?.close(), []);
+  function confirm(appearance: Appearance, name: string) {
+    const next = {
+      appearance,
+      session: memory.current?.session ?? createSession(),
+    };
+    if (!online) {
+      memory.current = next;
+      choose(next);
+      return;
+    }
+    if (link.current) return;
+    setConnectionError("");
+    setConnecting(true);
+    const connection = new WorldConnection(setView);
+    link.current = connection;
+    void connection
+      .connect({ name, appearance })
+      .then(() => {
+        if (link.current === connection) {
+          setNetwork(connection);
+          choose(next);
+        }
+      })
+      .catch((error: unknown) => {
+        if (link.current === connection) {
+          link.current = undefined;
+          connection.close();
+          const message = error instanceof Error ? error.message : "";
+          setConnectionError(
+            Object.values(worldErrors).includes(message)
+              ? message
+              : worldErrors.UNAVAILABLE,
+          );
+          setConnecting(false);
+        }
+      });
+  }
+  function exit() {
+    const connection = link.current;
+    link.current = undefined;
+    connection?.close();
+    back();
+  }
   if (choice)
     return (
       <Exploration
@@ -449,21 +542,19 @@ export default function Journey({
         reduced={reduced}
         profile={profile}
         changeProfile={changeProfile}
-        back={back}
+        network={network}
+        view={view}
+        back={exit}
       />
     );
   return (
     <Customization
       initial={initial}
-      back={back}
-      confirm={(appearance) => {
-        const next = {
-          appearance,
-          session: memory.current?.session ?? createSession(),
-        };
-        memory.current = next;
-        choose(next);
-      }}
+      back={exit}
+      online={online}
+      connecting={connecting}
+      connectionError={connectionError}
+      confirm={confirm}
     />
   );
 }

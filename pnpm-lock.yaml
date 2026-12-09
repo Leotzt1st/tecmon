@@ -59,12 +59,18 @@ importers:
       '@tecmon/validation':
         specifier: workspace:*
         version: link:../../packages/validation
+      '@tecmon/world-engine':
+        specifier: workspace:*
+        version: link:../../packages/world-engine
       fastify:
         specifier: 5.12.8
         version: 5.12.8
 
   apps/web:
     dependencies:
+      '@colyseus/sdk':
+        specifier: 0.18.10
+        version: 0.18.10(@colyseus/core@0.18.30)(typescript@6.0.3)
       '@tecmon/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol

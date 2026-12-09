@@ -17,6 +17,12 @@ import type {
 } from "./game/bridge.js";
 import "./style.css";
 import type { JourneyMemory } from "./journey.js";
+import {
+  GraphicsProfileSetting,
+  readGraphicsProfile,
+  saveGraphicsProfile,
+  type GraphicsProfile,
+} from "./game/graphics-profile.js";
 
 const Journey = lazy(() => import("./journey.js"));
 const legacy = document.documentElement.dataset.stage === "d01";
@@ -172,6 +178,7 @@ function App() {
   const journeyMemory = useRef<JourneyMemory | undefined>(undefined);
   const [dialog, setDialog] = useState<"settings" | "about">();
   const [preference, setPreference] = useState<RendererPreference>("auto");
+  const [profile, setProfile] = useState(readGraphicsProfile);
   const [reduced, setReduced] = useState(
     () => matchMedia("(prefers-reduced-motion: reduce)").matches,
   );
@@ -210,6 +217,11 @@ function App() {
   function home() {
     restoreFocus.current = true;
     setScreen("home");
+  }
+
+  function changeProfile(next: GraphicsProfile) {
+    setProfile(next);
+    saveGraphicsProfile(next);
   }
 
   return (
@@ -280,6 +292,8 @@ function App() {
               memory={journeyMemory}
               preference={preference}
               reduced={reduced}
+              profile={profile}
+              changeProfile={changeProfile}
               back={home}
             />
           </Suspense>
@@ -329,6 +343,9 @@ function App() {
             </select>
           </label>
           <p>Último renderizador: {lastRenderer ?? "Ainda não inicializado"}</p>
+          {!legacy && (
+            <GraphicsProfileSetting profile={profile} change={changeProfile} />
+          )}
         </Dialog>
       )}
       {dialog === "about" && (

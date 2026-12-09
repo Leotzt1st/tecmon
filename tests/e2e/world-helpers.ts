@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createServer } from "vite";
 import { startServer } from "../../apps/server/src/runtime.js";
-import type { MapId } from "../../packages/world-engine/src/map.js";
+import type { Direction, MapId } from "../../packages/world-engine/src/map.js";
 
 export async function serveWorld() {
   const backend = await startServer({ httpPort: 0, realtimePort: 0 });
@@ -44,9 +44,28 @@ export type HarnessSample = {
   mapId?: string;
   minute?: number;
   cameras?: { x: number; y: number };
+  profile?: "normal" | "economy";
+  visibleEffects?: number;
+  visibleLights?: number;
 };
 type Harness = {
-  advance: (frames: number) => void;
+  advance: (frames: number, delta?: number) => void;
+  pose: (x: number, y: number, facing: Direction) => void;
+  art: () => {
+    frame: number;
+    player: number;
+    objects: { x: number; y: number; frame: string; order: number }[];
+    layers: { name: string; order: number }[];
+    effects: {
+      kind: string;
+      x: number;
+      y: number;
+      alpha: number;
+      visible: boolean;
+      texture: string;
+      order: number;
+    }[];
+  };
   hour: (h: number) => void;
   permission: (v: boolean) => void;
   sample: () => HarnessSample;
@@ -101,8 +120,24 @@ export async function leaveCity(page: Page, destination: MapId) {
   else if (destination === "eldoria-route-02")
     await move(page, "ArrowRight", 45);
   else {
-    if (destination === "starter-home") await move(page, "ArrowLeft", 16);
-    if (destination === "workshop") await move(page, "ArrowRight", 16);
+    const center =
+      destination === "starter-home"
+        ? 456
+        : destination === "workshop"
+          ? 584
+          : 520;
+    for (let i = 0; i < 3; i++) {
+      const x = await page.evaluate(
+        () => window.tecmonD02Harness.sample().position!.x,
+      );
+      const difference = center - x;
+      if (Math.abs(difference) <= 5) break;
+      await move(
+        page,
+        difference < 0 ? "ArrowLeft" : "ArrowRight",
+        Math.max(1, Math.floor((Math.abs(difference) - 2) / 4)),
+      );
+    }
     await move(page, "ArrowUp", 32);
   }
   await expect(worldMap(page)).toHaveAttribute("data-map", destination);

@@ -10,6 +10,10 @@ import {
 import { directions, type Direction } from "@tecmon/world-engine/map";
 import type { EngineState, RendererPreference } from "./game/bridge.js";
 import {
+  GraphicsProfileSetting,
+  type GraphicsProfile,
+} from "./game/graphics-profile.js";
+import {
   appearanceFields,
   defaultAppearance,
   paintTrainer,
@@ -27,6 +31,8 @@ export type JourneyMemory = { appearance: Appearance; session: WorldSession };
 type Props = {
   preference: RendererPreference;
   reduced: boolean;
+  profile: GraphicsProfile;
+  changeProfile: (profile: GraphicsProfile) => void;
   memory: RefObject<JourneyMemory | undefined>;
   back: () => void;
 };
@@ -154,11 +160,15 @@ function Exploration({
   choice,
   preference,
   reduced,
+  profile,
+  changeProfile,
   back,
 }: {
   choice: JourneyMemory;
   preference: RendererPreference;
   reduced: boolean;
+  profile: GraphicsProfile;
+  changeProfile: (profile: GraphicsProfile) => void;
   back: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -170,6 +180,12 @@ function Exploration({
   const [attempt, retry] = useState(0);
   const [pause, setPause] = useState(false);
   const paused = useRef(false);
+  const activeProfile = useRef(profile);
+
+  useEffect(() => {
+    activeProfile.current = profile;
+    controls.current?.setProfile(profile);
+  }, [profile]);
 
   const openMenu = useCallback(() => {
     paused.current = true;
@@ -180,7 +196,6 @@ function Exploration({
     paused.current = false;
     controls.current?.pause(false);
     setPause(false);
-    heading.current?.focus();
   };
   useEffect(() => {
     heading.current?.focus();
@@ -188,7 +203,10 @@ function Exploration({
   useEffect(() => {
     const modal = dialog.current;
     if (pause && !modal?.open) modal?.showModal();
-    else if (!pause && modal?.open) modal.close();
+    else if (!pause && modal?.open) {
+      modal.close();
+      heading.current?.focus();
+    }
   }, [pause]);
 
   useEffect(() => {
@@ -212,6 +230,7 @@ function Exploration({
           world: {
             appearance: choice.appearance,
             session: choice.session,
+            profile: activeProfile.current,
             menu: openMenu,
             observe: (state) => {
               if (!signal.aborted) setHud(state);
@@ -219,6 +238,7 @@ function Exploration({
             controls: (value) => {
               controls.current = value;
               value.pause(paused.current);
+              value.setProfile(activeProfile.current);
             },
           },
         });
@@ -397,6 +417,7 @@ function Exploration({
         }}
       >
         <h2 id="pause-title">Exploração pausada</h2>
+        <GraphicsProfileSetting profile={profile} change={changeProfile} />
         <div className="actions">
           <button className="button primary" onClick={resume} autoFocus>
             Continuar exploração
@@ -410,7 +431,14 @@ function Exploration({
   );
 }
 
-export default function Journey({ memory, preference, reduced, back }: Props) {
+export default function Journey({
+  memory,
+  preference,
+  reduced,
+  profile,
+  changeProfile,
+  back,
+}: Props) {
   const initial = memory.current?.appearance ?? defaultAppearance;
   const [choice, choose] = useState<JourneyMemory>();
   if (choice)
@@ -419,6 +447,8 @@ export default function Journey({ memory, preference, reduced, back }: Props) {
         choice={choice}
         preference={preference}
         reduced={reduced}
+        profile={profile}
+        changeProfile={changeProfile}
         back={back}
       />
     );

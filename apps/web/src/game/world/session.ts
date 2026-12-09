@@ -1,4 +1,5 @@
 import type { Direction } from "@tecmon/world-engine/map";
+import type { GraphicsProfile } from "../graphics-profile.js";
 import {
   initialMinute,
   type MovementPermissions,
@@ -25,6 +26,7 @@ export const createSession = (): WorldSession => ({
 });
 
 export type WorldControls = {
+  setProfile: (profile: GraphicsProfile) => void;
   press: (id: string, direction: Direction) => void;
   run: (id: string) => void;
   release: (id: string) => void;

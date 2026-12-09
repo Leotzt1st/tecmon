@@ -33,6 +33,18 @@ const raw = (id: MapId) =>
   );
 const town = validateMap(raw(startingMap), startingMap);
 
+test("valida os metadados das 7.200 composições de aparência", () => {
+  const compositions = appearanceFields.reduce(
+    (variants, { key, options }) =>
+      variants.flatMap((item) =>
+        options.map((_, index) => ({ ...item, [key]: index })),
+      ),
+    [defaultAppearance],
+  );
+  expect(compositions).toHaveLength(7200);
+  expect(compositions.map(validatedAppearance)).toEqual(compositions);
+});
+
 test("valida seis mapas, travessias bidirecionais e checkpoints", () => {
   expect(() =>
     validateGraph(mapIds.map((id) => validateMap(raw(id), id))),

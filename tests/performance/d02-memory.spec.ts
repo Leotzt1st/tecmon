@@ -1,4 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { finished } from "node:stream/promises";
+import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
@@ -23,8 +26,12 @@ test.afterAll(async () => {
 for (const renderer of ["WebGL", "Canvas"] as const) {
   test(`100 ciclos completos ${renderer}`, async ({ browser }) => {
     test.setTimeout(480000);
-    const out = resolve(".local/d02/evidence/memory");
+    const out = resolve(
+      process.env.D02F_MEMORY_EVIDENCE ?? ".local/d02/evidence/memory",
+    );
+    const heapDir = process.env.D02F_HEAP_DIR;
     await mkdir(out, { recursive: true });
+    if (heapDir) await mkdir(heapDir, { recursive: true });
     const context = await browser.newContext({
       reducedMotion: "reduce",
       viewport: { width: 1280, height: 720 },
@@ -39,7 +46,7 @@ for (const renderer of ["WebGL", "Canvas"] as const) {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     let adapter: string | undefined;
-    async function sample(cycle: number) {
+    async function sample(cycle: number, stabilized = false) {
       await client.send("HeapProfiler.collectGarbage");
       const dom = await client.send("Memory.getDOMCounters");
       const perf = await client.send("Performance.getMetrics");
@@ -48,8 +55,23 @@ for (const renderer of ["WebGL", "Canvas"] as const) {
         () => window.tecmonD02Harness?.sample() ?? null,
       );
       const canvases = await page.locator("canvas").count();
+      const workingSet =
+        heapDir && process.platform === "win32"
+          ? JSON.parse(
+              execFileSync(
+                "pwsh",
+                [
+                  "-NoProfile",
+                  "-Command",
+                  `ConvertTo-Json -InputObject @(Get-Process -Id ${processInfo.map((p) => p.id).join(",")} -ErrorAction SilentlyContinue | Select-Object Id,WorkingSet64,PrivateMemorySize64) -Compress`,
+                ],
+                { encoding: "utf8", windowsHide: true },
+              ),
+            )
+          : undefined;
       const measure = {
         cycle,
+        ...(stabilized ? { stabilized } : {}),
         heapBytes: perf.metrics.find(
           (metric) => metric.name === "JSHeapUsedSize",
         )?.value,
@@ -60,6 +82,21 @@ for (const renderer of ["WebGL", "Canvas"] as const) {
           counts[p.type] = (counts[p.type] ?? 0) + 1;
           return counts;
         }, {}),
+        ...(workingSet
+          ? {
+              processMemory: processInfo.map((p) => {
+                const stats = workingSet.find(
+                  (m: { Id: number }) => m.Id === p.id,
+                );
+                return {
+                  type: p.type,
+                  cpuSeconds: p.cpuTime,
+                  WorkingSet64: stats?.WorkingSet64,
+                  PrivateMemorySize64: stats?.PrivateMemorySize64,
+                };
+              }),
+            }
+          : {}),
       };
       samples.push(measure);
       console.log("D02_MEMORY", renderer, JSON.stringify(measure));
@@ -73,6 +110,24 @@ for (const renderer of ["WebGL", "Canvas"] as const) {
           effects: 0,
           timers: 0,
         });
+      if (heapDir && (stabilized || [0, 10, 50, 100].includes(cycle))) {
+        const file = createWriteStream(
+          resolve(
+            heapDir,
+            `${renderer.toLowerCase()}-${stabilized ? "stable" : cycle}.heapsnapshot`,
+          ),
+        );
+        const drain = finished(file);
+        const chunk = ({ chunk }: { chunk: string }) => file.write(chunk);
+        client.on("HeapProfiler.addHeapSnapshotChunk", chunk);
+        try {
+          await client.send("HeapProfiler.takeHeapSnapshot");
+        } finally {
+          client.off("HeapProfiler.addHeapSnapshotChunk", chunk);
+          file.end();
+          await drain;
+        }
+      }
     }
     try {
       await page.goto(app.url);
@@ -113,6 +168,10 @@ for (const renderer of ["WebGL", "Canvas"] as const) {
         await exitWorld(page);
         cycles.push({ cycle: i, map: zone, roundTripMs });
         if (i % 10 === 0) await sample(i);
+      }
+      if (heapDir) {
+        await page.waitForTimeout(10000);
+        await sample(100, true);
       }
       expect(errors).toEqual([]);
     } finally {

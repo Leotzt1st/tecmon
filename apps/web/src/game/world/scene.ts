@@ -20,12 +20,14 @@ import {
 import { trainerSheet, type Appearance } from "./appearance.js";
 import { loadWorldMap, type WorldMapAsset } from "./catalog.js";
 import { bindWorldInput } from "./input.js";
+import type { GraphicsProfile } from "../graphics-profile.js";
 import type { WorldControls, WorldHud, WorldSession } from "./session.js";
 
 export const worldAtlasKey = "world-atlas";
 type WorldOptions = {
   asset: WorldMapAsset;
   appearance: Appearance;
+  profile: GraphicsProfile;
   session: WorldSession;
   signal: AbortSignal;
   reducedMotion: boolean;
@@ -66,6 +68,10 @@ export const worldDiagnostics = {
   frames: 0,
 };
 
+const closedWorldHarness = {
+  sample: () => ({ ...worldDiagnostics, timers: 0 }),
+};
+
 export function makeWorldScene(options: WorldOptions) {
   return class WorldScene extends Phaser.Scene {
     private display?: Display;
@@ -87,6 +93,8 @@ export function makeWorldScene(options: WorldOptions) {
     private lastHud = "";
     private notice?: string;
     private elapsed = 0;
+    private profile = options.profile;
+    private ambientElapsed = 0;
     private mapCache = new Map<string, WorldMapAsset>();
     private transition?: Phaser.Time.TimerEvent;
     private deadline?: Phaser.Time.TimerEvent;
@@ -162,6 +170,11 @@ export function makeWorldScene(options: WorldOptions) {
         );
         worldDiagnostics.controls++;
         options.controls({
+          setProfile: (next) => {
+            if (next === this.profile) return;
+            this.profile = next;
+            this.environment();
+          },
           press: (id, direction) => {
             if (!this.paused && !this.busy) this.keys.press(id, direction);
           },
@@ -182,9 +195,45 @@ export function makeWorldScene(options: WorldOptions) {
         if (import.meta.env.MODE === "d02-test") {
           Object.assign(window, {
             tecmonD02Harness: {
-              advance: (frames: number) => {
+              advance: (frames: number, delta = 50) => {
                 for (let i = 0; i < Math.min(200, frames); i++)
-                  this.update(0, 50);
+                  this.update(0, delta);
+              },
+              pose: (x: number, y: number, facing: SpawnPoint["facing"]) => {
+                if (!this.display || !fits(this.display.definitions, { x, y }))
+                  throw new Error("Fixture: posição bloqueada");
+                this.keys.clear();
+                this.place({ id: "fixture", x, y, facing });
+                this.camera(true);
+                this.environment();
+              },
+              art: () => {
+                this.sys.displayList.depthSort();
+                const order = this.sys.displayList.list;
+                const player = this.player;
+                return {
+                  frame: Number(player.frame.name),
+                  player: order.indexOf(player),
+                  objects: this.display?.objects.map((item) => ({
+                    x: item.x,
+                    y: item.y,
+                    frame: item.frame.name,
+                    order: order.indexOf(item),
+                  })),
+                  layers: this.display?.layers.map((layer) => ({
+                    name: layer.layer.name,
+                    order: order.indexOf(layer),
+                  })),
+                  effects: this.display?.effects.map(({ image, kind }) => ({
+                    kind,
+                    x: image.x,
+                    y: image.y,
+                    alpha: image.alpha,
+                    visible: image.visible,
+                    texture: image.texture.key,
+                    order: order.indexOf(image),
+                  })),
+                };
               },
               hour: (hour: number) => {
                 if (Number.isFinite(hour))
@@ -201,6 +250,13 @@ export function makeWorldScene(options: WorldOptions) {
                 mapId: this.display?.definitions.id,
                 minute: options.session.minute,
                 cameras: { x: this.cameraPosition.x, y: this.cameraPosition.y },
+                profile: this.profile,
+                visibleEffects:
+                  this.display?.effects.filter(({ image }) => image.visible)
+                    .length ?? 0,
+                visibleLights:
+                  this.display?.lights.filter((image) => image.visible)
+                    .length ?? 0,
               }),
             },
           });
@@ -376,6 +432,8 @@ export function makeWorldScene(options: WorldOptions) {
     private environment() {
       const view = this.display;
       if (!view) return;
+      const economy = this.profile === "economy";
+      this.ambientElapsed = 0;
       const minute = options.session.minute;
       const inside = view.definitions.profile === "interior";
       const hi = illumination.findIndex((i) => i.from > minute);
@@ -397,13 +455,16 @@ export function makeWorldScene(options: WorldOptions) {
       const inView = (x: number, y: number) =>
         Math.abs(x - this.cameraPosition.x) < 285 &&
         Math.abs(y - this.cameraPosition.y) < 205;
-      for (const light of view.lights) {
+      for (const [index, light] of view.lights.entries()) {
         const intensity = inside ? 0.48 : Math.max(0.08, (alpha - 0.13) * 2.2);
-        light.setVisible(inView(light.x, light.y)).setAlpha(intensity);
+        light
+          .setVisible((!economy || index % 2 === 0) && inView(light.x, light.y))
+          .setAlpha(intensity);
       }
       for (const effect of view.effects) {
         const active =
           inView(effect.x, effect.y) &&
+          !economy &&
           !options.reducedMotion &&
           (effect.kind !== "night" || dayPhase(minute) === "Noite");
         effect.image.setVisible(active);
@@ -454,7 +515,9 @@ export function makeWorldScene(options: WorldOptions) {
         this.portal = portal;
       }
       this.camera(false, seconds);
-      this.environment();
+      this.ambientElapsed += seconds;
+      if (this.profile === "normal" || this.ambientElapsed >= 0.125)
+        this.environment();
       this.publish();
     }
 
@@ -594,9 +657,7 @@ export function makeWorldScene(options: WorldOptions) {
       worldDiagnostics.worldTextures = 0;
       if (import.meta.env.MODE === "d02-test") {
         Object.assign(window, {
-          tecmonD02Harness: {
-            sample: () => ({ ...worldDiagnostics, timers: 0 }),
-          },
+          tecmonD02Harness: closedWorldHarness,
         });
       }
     }

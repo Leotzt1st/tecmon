@@ -15,6 +15,8 @@ Abra o endereço de loopback exibido pelo Vite. Use Ctrl+C para encerrar os serv
 
 Selecione **Iniciar**, personalize o treinador e confirme para explorar. Use WASD, setas ou os controles de toque. Shift solicita corrida quando autorizada. Pressione E junto às placas e Esc para pausar. A exploração e a aparência ficam na sessão aberta do navegador.
 
+O **Perfil gráfico** nas configurações e na pausa alterna entre Normal e Econômico. O Econômico reduz efeitos decorativos e brilhos. A preferência não muda o renderizador nem as regras de movimento.
+
 ## Validação local
 
 Use Node.js 24.22.1 e pnpm 11.25.0. No Windows, use `pnpm.cmd` se o PowerShell bloquear o shim `.ps1`.

@@ -25,6 +25,12 @@ import {
 } from "./database.js";
 import { CharacterPersistence, PersistenceMetrics } from "./persistence.js";
 import {
+  recoverInput,
+  worldStepMs,
+  worldTickPlan,
+  type ReceivedInput,
+} from "./world-timing.js";
+import {
   aoiEnter,
   aoiLeave,
   parseGuest,
@@ -38,7 +44,6 @@ import {
   type LocalPlayer,
   type WorldEvent,
   type WorldFailure,
-  type WorldInput,
 } from "@tecmon/world-engine/realtime";
 
 const roomName = "tecmon_world_v1";
@@ -72,7 +77,8 @@ type Ticket = {
 type Link = {
   session: Session;
   seen: Map<string, string>;
-  latest?: WorldInput;
+  latest?: ReceivedInput;
+  previous?: ReceivedInput;
   accepted: number;
   full: boolean;
   compact: boolean;
@@ -123,6 +129,8 @@ export function createWorld(
       maxDelayMs: number;
       deadlineMisses: number;
       skippedSlots: number;
+      recoveredSlots: number;
+      limitedIterations: number;
       planned: number;
       started: number;
       finished: number;
@@ -528,6 +536,8 @@ export function createWorld(
         maxDelayMs: 0,
         deadlineMisses: 0,
         skippedSlots: 0,
+        recoveredSlots: 0,
+        limitedIterations: 0,
         planned: 0,
         started: 0,
         finished: 0,
@@ -624,6 +634,7 @@ export function createWorld(
       link.session.socket = undefined;
       link.session.player.gait = "idle";
       link.latest = undefined;
+      link.previous = undefined;
       if (link.session.closing || link.session.transition) return;
       if (link.session.pending) discard(link.session.pending);
       const reservation = this.allowReconnection(client, reconnectSeconds);
@@ -681,7 +692,6 @@ export function createWorld(
 
     private scheduleTick() {
       if (this.disposed) return;
-      const stepMs = worldStep * 1000;
       this.tickTimer = setTimeout(
         () => {
           if (this.disposed) return;
@@ -689,7 +699,9 @@ export function createWorld(
           if (now + 1 >= this.nextTick) {
             const planned = this.nextTick;
             const late = Math.max(0, now - planned);
-            this.tick();
+            const plan = worldTickPlan(planned, now);
+            this.nextTick = plan.next;
+            this.tick(plan, now);
             const finished = performance.now();
             const metrics = roomMetrics.get(this.map.id)!;
             metrics.lastDelays[metrics.ticks++ % metrics.lastDelays.length] =
@@ -698,16 +710,13 @@ export function createWorld(
               if (late > delayThresholds[i]) metrics.delayed[i]++;
             }
             metrics.maxDelayMs = Math.max(metrics.maxDelayMs, late);
-            if (finished > planned + stepMs) metrics.deadlineMisses++;
-            metrics.skippedSlots += Math.floor(late / stepMs);
+            if (finished > planned + worldStepMs) metrics.deadlineMisses++;
+            metrics.skippedSlots += plan.skipped;
+            metrics.recoveredSlots += plan.recovered;
+            if (plan.skipped) metrics.limitedIterations++;
             metrics.planned = planned;
             metrics.started = now;
             metrics.finished = finished;
-            // Correct average cadence without running catch-up ticks in a burst.
-            this.nextTick =
-              now - this.nextTick >= stepMs
-                ? now + stepMs
-                : this.nextTick + stepMs;
           }
           this.scheduleTick();
         },
@@ -759,7 +768,7 @@ export function createWorld(
           )
             return this.reject(client, "INVALID");
           link.accepted = command.seq;
-          link.latest = command;
+          link.latest = { command, receivedAt: now };
           return;
         case "compact":
         case "sync":
@@ -800,8 +809,7 @@ export function createWorld(
       }
     }
 
-    private tick() {
-      const now = performance.now();
+    private tick(plan: ReturnType<typeof worldTickPlan>, now: number) {
       const interval = this.lastTick ? now - this.lastTick : 0;
       if (this.map.id === startingMap) sweep(now);
       if (this.lastTick)
@@ -818,29 +826,52 @@ export function createWorld(
       for (const link of active) {
         const s = link.session;
         const p = s.player;
-        const command = link.latest;
+        const latest = link.latest;
         link.latest = undefined;
-        if (s.pending) {
+        if (s.durable && s.durable.control.expiresAtMs <= Date.now()) {
+          void end(s, true, "AUTH");
+          continue;
+        }
+        if (s.pending || s.durable?.unresolved) {
+          link.previous = undefined;
           p.gait = "idle";
           continue;
         }
-        if (command) p.ack = command.seq;
-        advanceMovement(
-          p,
-          {
-            direction: command?.direction ?? undefined,
-            run: command?.run ?? false,
-          },
-          worldStep,
-          this.map,
-          { canRun: p.canRun },
-        );
-        if (s.durable && command?.direction) s.durable.observe(position(s));
-        const portal = this.map.portals.find((it) => onPortal(p, it));
-        if (portal && s.arrived !== portal.id) {
-          s.arrived = portal.id;
-          void transfer(s, s.socket!, portal, this.map);
-        } else if (!portal) s.arrived = undefined;
+        let observedMotion = false;
+        for (let step = 0; step <= plan.recovered; step++) {
+          const historical = step < plan.recovered;
+          const command =
+            !historical && latest
+              ? latest.command
+              : plan.recovered
+                ? recoverInput(
+                    link.previous,
+                    latest,
+                    plan.first + step * worldStepMs,
+                    now,
+                  )
+                : undefined;
+          if (!historical && latest) p.ack = latest.command.seq;
+          advanceMovement(
+            p,
+            {
+              direction: command?.direction ?? undefined,
+              run: command?.run ?? false,
+            },
+            worldStep,
+            this.map,
+            { canRun: p.canRun },
+          );
+          observedMotion ||= !!command?.direction;
+          const portal = this.map.portals.find((it) => onPortal(p, it));
+          if (portal && s.arrived !== portal.id) {
+            s.arrived = portal.id;
+            void transfer(s, s.socket!, portal, this.map);
+            if (s.pending) break;
+          } else if (!portal) s.arrived = undefined;
+        }
+        link.previous = s.pending ? undefined : (latest ?? link.previous);
+        if (s.durable && observedMotion) s.durable.observe(position(s));
       }
       const elapsed = (now - epoch) / 1000;
       const minute = (clockFixture?.(elapsed) ?? 480 + elapsed) % 1440;
